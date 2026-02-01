@@ -1,6 +1,5 @@
 use crate::history_cell::PlainHistoryCell;
 use crate::render::line_utils::prefix_lines;
-use crate::text_formatting::truncate_text;
 use codex_core::protocol::AgentStatus;
 use codex_core::protocol::CollabAgentInteractionEndEvent;
 use codex_core::protocol::CollabAgentSpawnEndEvent;
@@ -13,29 +12,27 @@ use ratatui::text::Line;
 use ratatui::text::Span;
 use std::collections::HashMap;
 
-const COLLAB_PROMPT_PREVIEW_GRAPHEMES: usize = 160;
-const COLLAB_AGENT_ERROR_PREVIEW_GRAPHEMES: usize = 160;
-const COLLAB_AGENT_RESPONSE_PREVIEW_GRAPHEMES: usize = 240;
-
 pub(crate) fn spawn_end(ev: CollabAgentSpawnEndEvent) -> PlainHistoryCell {
     let CollabAgentSpawnEndEvent {
         call_id,
         sender_thread_id: _,
         new_thread_id,
+        agent_role,
         prompt,
         status,
     } = ev;
-    let new_agent = new_thread_id
-        .map(|id| Span::from(id.to_string()))
-        .unwrap_or_else(|| Span::from("not created").dim());
+    let agent = match (agent_role.as_deref(), new_thread_id) {
+        (Some(role), Some(id)) => Span::from(format!("{role} ({id})")),
+        (Some(role), None) => Span::from(format!("{role} (not created)")).dim(),
+        (None, Some(id)) => Span::from(id.to_string()),
+        (None, None) => Span::from("not created").dim(),
+    };
     let mut details = vec![
         detail_line("call", call_id),
-        detail_line("agent", new_agent),
+        detail_line("agent", agent),
         status_line(&status),
     ];
-    if let Some(line) = prompt_line(&prompt) {
-        details.push(line);
-    }
+    details.extend(prompt_lines(&prompt));
     collab_event("Agent spawned", details)
 }
 
@@ -52,9 +49,7 @@ pub(crate) fn interaction_end(ev: CollabAgentInteractionEndEvent) -> PlainHistor
         detail_line("receiver", receiver_thread_id.to_string()),
         status_line(&status),
     ];
-    if let Some(line) = prompt_line(&prompt) {
-        details.push(line);
-    }
+    details.extend(prompt_lines(&prompt));
     collab_event("Input sent", details)
 }
 
@@ -126,16 +121,36 @@ fn status_span(status: &AgentStatus) -> Span<'static> {
     }
 }
 
-fn prompt_line(prompt: &str) -> Option<Line<'static>> {
-    let trimmed = prompt.trim();
+fn prompt_lines(prompt: &str) -> Vec<Line<'static>> {
+    detail_multiline("prompt", prompt, true)
+}
+
+fn detail_multiline(label: &str, value: &str, dim_value: bool) -> Vec<Line<'static>> {
+    let trimmed = value.trim();
     if trimmed.is_empty() {
-        None
-    } else {
-        Some(detail_line(
-            "prompt",
-            Span::from(truncate_text(trimmed, COLLAB_PROMPT_PREVIEW_GRAPHEMES)).dim(),
-        ))
+        return Vec::new();
     }
+
+    let indent = " ".repeat(label.len() + 2);
+    let mut parts = trimmed.split('\n');
+    let first = parts.next().unwrap_or_default();
+    let first_span = if dim_value {
+        Span::from(first.to_string()).dim()
+    } else {
+        Span::from(first.to_string())
+    };
+    let mut lines = vec![detail_line(label, first_span)];
+
+    for part in parts {
+        let content = if dim_value {
+            Span::from(part.to_string()).dim()
+        } else {
+            Span::from(part.to_string())
+        };
+        lines.push(vec![Span::from(indent.clone()).dim(), content].into());
+    }
+
+    lines
 }
 
 fn format_thread_ids(ids: &[ThreadId]) -> Span<'static> {
@@ -213,33 +228,25 @@ fn wait_complete_lines(statuses: &HashMap<ThreadId, AgentStatus>) -> Vec<Line<'s
 
     let mut lines = Vec::with_capacity(entries.len() + 1);
     lines.push(detail_line_spans("agents", summary));
-    lines.extend(entries.into_iter().map(|(thread_id, status)| {
-        let mut spans = vec![
+    for (thread_id, status) in entries {
+        let base_line: Line<'static> = vec![
             Span::from(thread_id).dim(),
             Span::from(" ").dim(),
             status_span(status),
-        ];
+        ]
+        .into();
+        lines.push(base_line);
+
         match status {
             AgentStatus::Completed(Some(message)) => {
-                let message_preview = truncate_text(
-                    &message.split_whitespace().collect::<Vec<_>>().join(" "),
-                    COLLAB_AGENT_RESPONSE_PREVIEW_GRAPHEMES,
-                );
-                spans.push(Span::from(": ").dim());
-                spans.push(Span::from(message_preview));
+                lines.extend(detail_multiline("output", message, false));
             }
             AgentStatus::Errored(error) => {
-                let error_preview = truncate_text(
-                    &error.split_whitespace().collect::<Vec<_>>().join(" "),
-                    COLLAB_AGENT_ERROR_PREVIEW_GRAPHEMES,
-                );
-                spans.push(Span::from(": ").dim());
-                spans.push(Span::from(error_preview).dim());
+                lines.extend(detail_multiline("error", error, true));
             }
             _ => {}
         }
-        spans.into()
-    }));
+    }
     lines
 }
 

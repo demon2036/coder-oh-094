@@ -90,6 +90,7 @@ fn session_configured_produces_thread_started_event() {
             session_id,
             forked_from_id: None,
             thread_name: None,
+            agent_role: None,
             model: "codex-mini-latest".to_string(),
             model_provider_id: "test-provider".to_string(),
             approval_policy: AskForApproval::Never,
@@ -547,6 +548,7 @@ fn collab_spawn_begin_and_end_emit_item_events() {
         EventMsg::CollabAgentSpawnBegin(CollabAgentSpawnBeginEvent {
             call_id: "call-10".to_string(),
             sender_thread_id,
+            agent_role: Some("atlas".to_string()),
             prompt: prompt.clone(),
         }),
     );
@@ -574,6 +576,7 @@ fn collab_spawn_begin_and_end_emit_item_events() {
             call_id: "call-10".to_string(),
             sender_thread_id,
             new_thread_id: Some(new_thread_id),
+            agent_role: Some("atlas".to_string()),
             prompt: prompt.clone(),
             status: AgentStatus::Running,
         }),

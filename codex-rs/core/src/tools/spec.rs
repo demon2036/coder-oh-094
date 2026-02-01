@@ -457,12 +457,56 @@ fn create_spawn_agent_tool() -> ToolSpec {
         },
     );
     properties.insert(
+        "prompt".to_string(),
+        JsonSchema::String {
+            description: Some(
+                "Alias for message (Oh-My-style prompts often use `prompt`).".to_string(),
+            ),
+        },
+    );
+    properties.insert(
         "agent_type".to_string(),
         JsonSchema::String {
             description: Some(format!(
                 "Optional agent type ({}). Use an explicit type when delegating.",
                 AgentRole::enum_values().join(", ")
             )),
+        },
+    );
+    properties.insert(
+        "subagent_type".to_string(),
+        JsonSchema::String {
+            description: Some(format!(
+                "Alias for agent_type ({}). Provided for Oh-My-style prompts.",
+                AgentRole::enum_values().join(", ")
+            )),
+        },
+    );
+    properties.insert(
+        "category".to_string(),
+        JsonSchema::String {
+            description: Some(
+                "Optional category (visual-engineering, ultrabrain, deep, artistry, quick, unspecified-low, unspecified-high, writing). Spawns a category-configured executor."
+                    .to_string(),
+            ),
+        },
+    );
+    properties.insert(
+        "run_in_background".to_string(),
+        JsonSchema::Boolean {
+            description: Some(
+                "When true, return immediately (async); when false, wait for completion (sync). Defaults to false."
+                    .to_string(),
+            ),
+        },
+    );
+    properties.insert(
+        "session_id".to_string(),
+        JsonSchema::String {
+            description: Some(
+                "Compatibility alias for an existing agent id. If set, coder will send_input to that agent instead of spawning a new one."
+                    .to_string(),
+            ),
         },
     );
 
@@ -652,6 +696,55 @@ fn create_close_agent_tool() -> ToolSpec {
         parameters: JsonSchema::Object {
             properties,
             required: Some(vec!["id".to_string()]),
+            additional_properties: Some(false.into()),
+        },
+    })
+}
+
+fn create_background_output_tool() -> ToolSpec {
+    let mut properties = BTreeMap::new();
+    properties.insert(
+        "task_id".to_string(),
+        JsonSchema::String {
+            description: Some(
+                "Agent id to collect output from (Oh-My-style prompts often call this a task_id)."
+                    .to_string(),
+            ),
+        },
+    );
+
+    ToolSpec::Function(ResponsesApiTool {
+        name: "background_output".to_string(),
+        description:
+            "Collect the latest output for an agent started in the background (by id)."
+                .to_string(),
+        strict: false,
+        parameters: JsonSchema::Object {
+            properties,
+            required: Some(vec!["task_id".to_string()]),
+            additional_properties: Some(false.into()),
+        },
+    })
+}
+
+fn create_background_cancel_tool() -> ToolSpec {
+    let mut properties = BTreeMap::new();
+    properties.insert(
+        "all".to_string(),
+        JsonSchema::Boolean {
+            description: Some("When true, close all spawned background agents.".to_string()),
+        },
+    );
+
+    ToolSpec::Function(ResponsesApiTool {
+        name: "background_cancel".to_string(),
+        description:
+            "Close spawned background agents (typically explore/librarian) when they are no longer needed."
+                .to_string(),
+        strict: false,
+        parameters: JsonSchema::Object {
+            properties,
+            required: Some(vec!["all".to_string()]),
             additional_properties: Some(false.into()),
         },
     })
@@ -1403,10 +1496,14 @@ pub(crate) fn build_specs(
         builder.push_spec(create_send_input_tool());
         builder.push_spec(create_wait_tool());
         builder.push_spec(create_close_agent_tool());
+        builder.push_spec(create_background_output_tool());
+        builder.push_spec(create_background_cancel_tool());
         builder.register_handler("spawn_agent", collab_handler.clone());
         builder.register_handler("send_input", collab_handler.clone());
         builder.register_handler("wait", collab_handler.clone());
-        builder.register_handler("close_agent", collab_handler);
+        builder.register_handler("close_agent", collab_handler.clone());
+        builder.register_handler("background_output", collab_handler.clone());
+        builder.register_handler("background_cancel", collab_handler);
     }
 
     if let Some(mcp_tools) = mcp_tools {

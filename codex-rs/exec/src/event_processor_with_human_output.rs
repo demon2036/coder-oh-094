@@ -609,6 +609,7 @@ impl EventProcessor for EventProcessorWithHumanOutput {
             EventMsg::CollabAgentSpawnBegin(CollabAgentSpawnBeginEvent {
                 call_id,
                 sender_thread_id: _,
+                agent_role,
                 prompt,
             }) => {
                 ts_msg!(
@@ -618,11 +619,15 @@ impl EventProcessor for EventProcessorWithHumanOutput {
                     format_collab_invocation("spawn_agent", &call_id, Some(&prompt))
                         .style(self.bold)
                 );
+                if let Some(agent_role) = agent_role {
+                    eprintln!("  role: {}", agent_role.style(self.dimmed));
+                }
             }
             EventMsg::CollabAgentSpawnEnd(CollabAgentSpawnEndEvent {
                 call_id,
                 sender_thread_id: _,
                 new_thread_id,
+                agent_role,
                 prompt,
                 status,
             }) => {
@@ -634,6 +639,9 @@ impl EventProcessor for EventProcessorWithHumanOutput {
                     format_collab_status(&status)
                 );
                 ts_msg!(self, "{}", title.style(title_style));
+                if let Some(agent_role) = agent_role {
+                    eprintln!("  role: {}", agent_role.style(self.dimmed));
+                }
                 if let Some(new_thread_id) = new_thread_id {
                     eprintln!("  agent: {}", new_thread_id.to_string().style(self.dimmed));
                 }

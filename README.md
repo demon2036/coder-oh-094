@@ -1,3 +1,36 @@
+## Coder (fork) — Oh-My-style multi-agent
+
+This repository is a **personal fork** of `openai/codex` that adds an Oh-My-OpenCode-like multi-agent system.
+
+- Binary name: `coder` (to avoid confusion with upstream `codex`)
+- Agent role prompts: `codex-rs/core/templates/coder_agents/*.md` (backups in `coder_agents_backup/`)
+- Patch/forward-port notes: `CODER_OHLIKE_PATCHLOG.md`
+- TUI: `Tab` switches agent roles; `/agent-config` shows spawn permission config
+
+### Build (from source)
+
+Prereqs: Rust toolchain (stable).
+
+```bash
+cd codex-rs
+cargo build -p codex-cli --release
+./target/release/coder --help
+```
+
+Optional local alias:
+```bash
+ln -sf "$(pwd)/target/release/coder" ~/.local/bin/coder2
+coder2 --help
+```
+
+### Enable multi-agent tools
+
+The multi-agent tools (`spawn_agent`, `send_input`, `wait`, etc.) are behind the `collab` feature gate. Enable it via config override:
+
+```bash
+coder -c 'features.collab=true'
+```
+
 <p align="center"><code>npm i -g @openai/codex</code><br />or <code>brew install --cask codex</code></p>
 <p align="center"><strong>Codex CLI</strong> is a coding agent from OpenAI that runs locally on your computer.
 <p align="center">

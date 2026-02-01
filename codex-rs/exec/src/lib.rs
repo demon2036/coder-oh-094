@@ -251,6 +251,7 @@ pub async fn run_main(cli: Cli, codex_linux_sandbox_exe: Option<PathBuf>) -> any
         codex_linux_sandbox_exe,
         base_instructions: None,
         developer_instructions: None,
+        agent_role: None,
         personality: None,
         compact_prompt: None,
         include_apply_patch_tool: None,

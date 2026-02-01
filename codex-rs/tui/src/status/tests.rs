@@ -48,6 +48,10 @@ fn token_info_for(model_slug: &str, config: &Config, usage: &TokenUsage) -> Toke
     }
 }
 
+fn atlas_role() -> Option<String> {
+    Some("atlas".to_string())
+}
+
 fn render_lines(lines: &[Line<'static>]) -> Vec<String> {
     lines
         .iter()
@@ -148,6 +152,7 @@ async fn status_snapshot_includes_reasoning_details() {
         &usage,
         &None,
         None,
+        atlas_role(),
         None,
         Some(&rate_display),
         None,
@@ -202,6 +207,7 @@ async fn status_snapshot_includes_forked_from() {
         &usage,
         &Some(session_id),
         None,
+        atlas_role(),
         Some(forked_from),
         None,
         None,
@@ -262,6 +268,7 @@ async fn status_snapshot_includes_monthly_limit() {
         &usage,
         &None,
         None,
+        atlas_role(),
         None,
         Some(&rate_display),
         None,
@@ -310,6 +317,7 @@ async fn status_snapshot_shows_unlimited_credits() {
         &usage,
         &None,
         None,
+        atlas_role(),
         None,
         Some(&rate_display),
         None,
@@ -357,6 +365,7 @@ async fn status_snapshot_shows_positive_credits() {
         &usage,
         &None,
         None,
+        atlas_role(),
         None,
         Some(&rate_display),
         None,
@@ -404,6 +413,7 @@ async fn status_snapshot_hides_zero_credits() {
         &usage,
         &None,
         None,
+        atlas_role(),
         None,
         Some(&rate_display),
         None,
@@ -449,6 +459,7 @@ async fn status_snapshot_hides_when_has_no_credits_flag() {
         &usage,
         &None,
         None,
+        atlas_role(),
         None,
         Some(&rate_display),
         None,
@@ -494,6 +505,7 @@ async fn status_card_token_usage_excludes_cached_tokens() {
         &usage,
         &None,
         None,
+        atlas_role(),
         None,
         None,
         None,
@@ -554,6 +566,7 @@ async fn status_snapshot_truncates_in_narrow_terminal() {
         &usage,
         &None,
         None,
+        atlas_role(),
         None,
         Some(&rate_display),
         None,
@@ -603,6 +616,7 @@ async fn status_snapshot_shows_missing_limits_message() {
         &usage,
         &None,
         None,
+        atlas_role(),
         None,
         None,
         None,
@@ -670,6 +684,7 @@ async fn status_snapshot_includes_credits_and_limits() {
         &usage,
         &None,
         None,
+        atlas_role(),
         None,
         Some(&rate_display),
         None,
@@ -725,6 +740,7 @@ async fn status_snapshot_shows_empty_limits_message() {
         &usage,
         &None,
         None,
+        atlas_role(),
         None,
         Some(&rate_display),
         None,
@@ -789,6 +805,7 @@ async fn status_snapshot_shows_stale_limits_message() {
         &usage,
         &None,
         None,
+        atlas_role(),
         None,
         Some(&rate_display),
         None,
@@ -857,6 +874,7 @@ async fn status_snapshot_cached_limits_hide_credits_without_flag() {
         &usage,
         &None,
         None,
+        atlas_role(),
         None,
         Some(&rate_display),
         None,
@@ -915,6 +933,7 @@ async fn status_context_window_uses_last_usage() {
         &total_usage,
         &None,
         None,
+        atlas_role(),
         None,
         None,
         None,

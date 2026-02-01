@@ -22,7 +22,7 @@ pub(crate) struct Guards {
 }
 
 /// Initial agent is depth 0.
-pub(crate) const MAX_THREAD_SPAWN_DEPTH: i32 = 1;
+pub(crate) const MAX_THREAD_SPAWN_DEPTH: i32 = 2;
 
 fn session_depth(session_source: &SessionSource) -> i32 {
     match session_source {
@@ -69,6 +69,14 @@ impl Guards {
         if removed {
             self.total_count.fetch_sub(1, Ordering::AcqRel);
         }
+    }
+
+    pub(crate) fn spawned_threads(&self) -> Vec<ThreadId> {
+        let threads = self
+            .threads_set
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        threads.iter().copied().collect()
     }
 
     fn register_spawned_thread(&self, thread_id: ThreadId) {
@@ -132,10 +140,10 @@ mod tests {
     fn thread_spawn_depth_increments_and_enforces_limit() {
         let session_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
             parent_thread_id: ThreadId::new(),
-            depth: 1,
+            depth: MAX_THREAD_SPAWN_DEPTH,
         });
         let child_depth = next_thread_spawn_depth(&session_source);
-        assert_eq!(child_depth, 2);
+        assert_eq!(child_depth, MAX_THREAD_SPAWN_DEPTH + 1);
         assert!(exceeds_thread_spawn_depth_limit(child_depth));
     }
 

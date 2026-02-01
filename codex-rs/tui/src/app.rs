@@ -772,33 +772,53 @@ impl App {
         Ok(())
     }
 
-    fn open_agent_picker(&mut self) {
+    async fn open_agent_role_picker(&mut self) {
         if self.thread_event_channels.is_empty() {
             self.chat_widget
                 .add_info_message("No agents available yet.".to_string(), None);
             return;
         }
 
-        let mut thread_ids: Vec<ThreadId> = self.thread_event_channels.keys().cloned().collect();
-        thread_ids.sort_by_key(ToString::to_string);
+        const ROLE_ORDER: [&str; 10] = [
+            "atlas",
+            "sisyphus",
+            "sisyphus-junior",
+            "prometheus",
+            "metis",
+            "momus",
+            "oracle",
+            "librarian",
+            "explore",
+            "multimodal-looker",
+        ];
+
+        let current_role = self
+            .chat_widget
+            .agent_role()
+            .or_else(|| self.config.agent_role.clone())
+            .unwrap_or_else(|| "atlas".to_string())
+            .trim()
+            .to_ascii_lowercase();
 
         let mut initial_selected_idx = None;
-        let items: Vec<SelectionItem> = thread_ids
+        let roles: Vec<String> = ROLE_ORDER.iter().map(|role| (*role).to_string()).collect();
+        let items: Vec<SelectionItem> = roles
             .iter()
             .enumerate()
-            .map(|(idx, thread_id)| {
-                if self.active_thread_id == Some(*thread_id) {
+            .map(|(idx, role)| {
+                if role == &current_role {
                     initial_selected_idx = Some(idx);
                 }
-                let id = *thread_id;
+                let role_name = role.clone();
+                let role_display = role.clone();
                 SelectionItem {
-                    name: thread_id.to_string(),
-                    is_current: self.active_thread_id == Some(*thread_id),
+                    name: role_display,
+                    is_current: role == &current_role,
                     actions: vec![Box::new(move |tx| {
-                        tx.send(AppEvent::SelectAgentThread(id));
+                        tx.send(AppEvent::SelectAgentRole(role_name.clone()));
                     })],
                     dismiss_on_select: true,
-                    search_value: Some(thread_id.to_string()),
+                    search_value: Some(role.clone()),
                     ..Default::default()
                 }
             })
@@ -806,12 +826,134 @@ impl App {
 
         self.chat_widget.show_selection_view(SelectionViewParams {
             title: Some("Agents".to_string()),
-            subtitle: Some("Select a thread to focus".to_string()),
+            subtitle: Some("Select an agent role/persona".to_string()),
             footer_hint: Some(standard_popup_hint_line()),
             items,
             initial_selected_idx,
+            is_searchable: true,
+            search_placeholder: Some("Search roles…".to_string()),
             ..Default::default()
         });
+    }
+
+    async fn select_agent_role(&mut self, tui: &mut tui::Tui, role: String) -> Result<()> {
+        let role = role.trim().to_ascii_lowercase();
+        if role.is_empty() {
+            return Ok(());
+        }
+
+        if self
+            .chat_widget
+            .agent_role()
+            .as_deref()
+            .is_some_and(|current| current.trim().eq_ignore_ascii_case(&role))
+        {
+            return Ok(());
+        }
+
+        let Some(parent_thread_id) = self.active_thread_id else {
+            return Ok(());
+        };
+        let parent_thread = match self.server.get_thread(parent_thread_id).await {
+            Ok(thread) => thread,
+            Err(err) => {
+                self.chat_widget.add_error_message(format!(
+                    "Failed to attach to current agent thread {parent_thread_id}: {err}"
+                ));
+                return Ok(());
+            }
+        };
+        let Some(parent_rollout_path) = parent_thread.rollout_path() else {
+            self.chat_widget.add_error_message(
+                "Current session is not ready to switch agent roles yet.".to_string(),
+            );
+            return Ok(());
+        };
+        let snapshot = parent_thread.config_snapshot().await;
+
+        let mut config = self.config.clone();
+        config.model = Some(snapshot.model);
+        config.model_reasoning_effort = snapshot.reasoning_effort;
+        config.cwd = snapshot.cwd;
+        if let Err(err) = config.approval_policy.set(snapshot.approval_policy) {
+            self.chat_widget.add_error_message(format!(
+                "Failed to carry forward approval policy: {err}"
+            ));
+        }
+        if let Err(err) = config.sandbox_policy.set(snapshot.sandbox_policy) {
+            self.chat_widget.add_error_message(format!(
+                "Failed to carry forward sandbox policy: {err}"
+            ));
+        }
+        config.agent_role = Some(role.clone());
+        self.apply_runtime_policy_overrides(&mut config);
+
+        let new_thread = match self
+            .server
+            .fork_thread(usize::MAX, config, parent_rollout_path)
+            .await
+        {
+            Ok(thread) => thread,
+            Err(err) => {
+                self.chat_widget.add_error_message(format!(
+                    "Failed to switch agent role to {role}: {err}"
+                ));
+                return Ok(());
+            }
+        };
+
+        let codex_core::NewThread {
+            thread_id,
+            thread,
+            session_configured,
+        } = new_thread;
+
+        let session_configured = Event {
+            id: String::new(),
+            msg: EventMsg::SessionConfigured(session_configured),
+        };
+        let channel = ThreadEventChannel::new_with_session_configured(
+            THREAD_EVENT_CHANNEL_CAPACITY,
+            session_configured,
+        );
+        let sender = channel.sender.clone();
+        let store = Arc::clone(&channel.store);
+        self.thread_event_channels.insert(thread_id, channel);
+
+        tokio::spawn(async move {
+            loop {
+                let event = match thread.next_event().await {
+                    Ok(event) => event,
+                    Err(err) => {
+                        tracing::debug!("role thread {thread_id} listener stopped: {err}");
+                        break;
+                    }
+                };
+                let should_send = {
+                    let mut guard = store.lock().await;
+                    guard.push_event(event.clone());
+                    guard.active
+                };
+                if should_send && let Err(err) = sender.send(event).await {
+                    tracing::debug!("role thread {thread_id} channel closed: {err}");
+                    break;
+                }
+            }
+        });
+
+        let previous_thread_id = self.active_thread_id;
+        self.select_agent_thread(tui, thread_id).await?;
+
+        if let Some(previous_thread_id) = previous_thread_id {
+            if previous_thread_id != thread_id {
+                if let Ok(thread) = self.server.get_thread(previous_thread_id).await {
+                    let _ = thread.submit(Op::Shutdown).await;
+                }
+                let _ = self.server.remove_thread(&previous_thread_id).await;
+                self.thread_event_channels.remove(&previous_thread_id);
+            }
+        }
+        Ok(())
     }
 
     async fn select_agent_thread(&mut self, tui: &mut tui::Tui, thread_id: ThreadId) -> Result<()> {
@@ -2115,11 +2257,14 @@ impl App {
             AppEvent::OpenApprovalsPopup => {
                 self.chat_widget.open_approvals_popup();
             }
-            AppEvent::OpenAgentPicker => {
-                self.open_agent_picker();
+            AppEvent::OpenAgentRolePicker => {
+                self.open_agent_role_picker().await;
             }
             AppEvent::SelectAgentThread(thread_id) => {
                 self.select_agent_thread(tui, thread_id).await?;
+            }
+            AppEvent::SelectAgentRole(role) => {
+                self.select_agent_role(tui, role).await?;
             }
             AppEvent::OpenSkillsList => {
                 self.chat_widget.open_skills_list();
@@ -2255,6 +2400,7 @@ impl App {
                 session_id: thread_id,
                 forked_from_id: None,
                 thread_name: None,
+                agent_role: config_snapshot.agent_role,
                 model: config_snapshot.model,
                 model_provider_id: config_snapshot.model_provider_id,
                 approval_policy: config_snapshot.approval_policy,
@@ -2923,6 +3069,7 @@ mod tests {
                 session_id: ThreadId::new(),
                 forked_from_id: None,
                 thread_name: None,
+                agent_role: None,
                 model: "gpt-test".to_string(),
                 model_provider_id: "test-provider".to_string(),
                 approval_policy: AskForApproval::Never,
@@ -2976,6 +3123,7 @@ mod tests {
                 session_id: base_id,
                 forked_from_id: None,
                 thread_name: None,
+                agent_role: None,
                 model: "gpt-test".to_string(),
                 model_provider_id: "test-provider".to_string(),
                 approval_policy: AskForApproval::Never,
@@ -3022,6 +3170,7 @@ mod tests {
             session_id: thread_id,
             forked_from_id: None,
             thread_name: None,
+            agent_role: None,
             model: "gpt-test".to_string(),
             model_provider_id: "test-provider".to_string(),
             approval_policy: AskForApproval::Never,
@@ -3073,7 +3222,7 @@ mod tests {
         );
         assert_eq!(
             summary.resume_command,
-            Some("codex resume 123e4567-e89b-12d3-a456-426614174000".to_string())
+            Some("coder resume 123e4567-e89b-12d3-a456-426614174000".to_string())
         );
     }
 
@@ -3091,7 +3240,7 @@ mod tests {
             .expect("summary");
         assert_eq!(
             summary.resume_command,
-            Some("codex resume my-session".to_string())
+            Some("coder resume my-session".to_string())
         );
     }
 }

@@ -72,6 +72,8 @@ impl ToolHandler for CollabHandler {
             "send_input" => send_input::handle(session, turn, call_id, arguments).await,
             "wait" => wait::handle(session, turn, call_id, arguments).await,
             "close_agent" => close_agent::handle(session, turn, call_id, arguments).await,
+            "background_output" => background_output::handle(session, turn, call_id, arguments).await,
+            "background_cancel" => background_cancel::handle(session, turn, call_id, arguments).await,
             other => Err(FunctionCallError::RespondToModel(format!(
                 "unsupported collab tool {other}"
             ))),
@@ -85,19 +87,174 @@ mod spawn {
 
     use crate::agent::exceeds_thread_spawn_depth_limit;
     use crate::agent::next_thread_spawn_depth;
+    use crate::agent::status::is_final;
     use codex_protocol::protocol::SessionSource;
     use codex_protocol::protocol::SubAgentSource;
     use std::sync::Arc;
 
+    const CATEGORY_VISUAL_ENGINEERING_PROMPT_APPEND: &str =
+        include_str!("../../../templates/coder_categories/visual-engineering.md");
+    const CATEGORY_ULTRABRAIN_PROMPT_APPEND: &str =
+        include_str!("../../../templates/coder_categories/ultrabrain.md");
+    const CATEGORY_DEEP_PROMPT_APPEND: &str =
+        include_str!("../../../templates/coder_categories/deep.md");
+    const CATEGORY_ARTISTRY_PROMPT_APPEND: &str =
+        include_str!("../../../templates/coder_categories/artistry.md");
+    const CATEGORY_QUICK_PROMPT_APPEND: &str =
+        include_str!("../../../templates/coder_categories/quick.md");
+    const CATEGORY_UNSPECIFIED_LOW_PROMPT_APPEND: &str =
+        include_str!("../../../templates/coder_categories/unspecified-low.md");
+    const CATEGORY_UNSPECIFIED_HIGH_PROMPT_APPEND: &str =
+        include_str!("../../../templates/coder_categories/unspecified-high.md");
+    const CATEGORY_WRITING_PROMPT_APPEND: &str =
+        include_str!("../../../templates/coder_categories/writing.md");
+
+    fn category_prompt_append(category_name: &str) -> Option<&'static str> {
+        match category_name.trim().to_ascii_lowercase().as_str() {
+            "visual-engineering" => Some(CATEGORY_VISUAL_ENGINEERING_PROMPT_APPEND),
+            "ultrabrain" => Some(CATEGORY_ULTRABRAIN_PROMPT_APPEND),
+            "deep" => Some(CATEGORY_DEEP_PROMPT_APPEND),
+            "artistry" => Some(CATEGORY_ARTISTRY_PROMPT_APPEND),
+            "quick" => Some(CATEGORY_QUICK_PROMPT_APPEND),
+            "unspecified-low" => Some(CATEGORY_UNSPECIFIED_LOW_PROMPT_APPEND),
+            "unspecified-high" => Some(CATEGORY_UNSPECIFIED_HIGH_PROMPT_APPEND),
+            "writing" => Some(CATEGORY_WRITING_PROMPT_APPEND),
+            _ => None,
+        }
+    }
+
+    #[derive(Debug)]
+    enum SpawnPermission {
+        All,
+        AllowList(Vec<AgentRole>),
+        None,
+    }
+
+    impl SpawnPermission {
+        fn allows(&self, role: AgentRole) -> bool {
+            match self {
+                SpawnPermission::All => true,
+                SpawnPermission::AllowList(allowed) => allowed.contains(&role),
+                SpawnPermission::None => false,
+            }
+        }
+
+        fn describe(&self) -> String {
+            match self {
+                SpawnPermission::All => "*".to_string(),
+                SpawnPermission::None => "(none)".to_string(),
+                SpawnPermission::AllowList(allowed) if allowed.is_empty() => "(none)".to_string(),
+                SpawnPermission::AllowList(allowed) => allowed
+                    .iter()
+                    .map(|r| r.name())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            }
+        }
+    }
+
+    fn default_spawn_permission(caller_role: AgentRole) -> SpawnPermission {
+        match caller_role {
+            AgentRole::Sisyphus | AgentRole::Atlas | AgentRole::Orchestrator => SpawnPermission::All,
+            AgentRole::SisyphusJunior => {
+                SpawnPermission::AllowList(vec![AgentRole::Explore, AgentRole::Librarian])
+            }
+            _ => SpawnPermission::None,
+        }
+    }
+
+    fn config_spawn_permission(
+        config: &Config,
+        caller_role: AgentRole,
+    ) -> Result<Option<SpawnPermission>, FunctionCallError> {
+        for (caller, raw_allowed) in &config.agent_spawn.allow {
+            let Some(configured_caller) = AgentRole::from_name(caller) else {
+                continue;
+            };
+            if configured_caller != caller_role {
+                continue;
+            }
+
+            if raw_allowed.iter().any(|raw| raw.trim() == "*" || raw.trim().eq_ignore_ascii_case("all"))
+            {
+                return Ok(Some(SpawnPermission::All));
+            }
+
+            let mut allowed = Vec::with_capacity(raw_allowed.len());
+            for raw in raw_allowed {
+                let Some(role) = AgentRole::from_name(raw) else {
+                    return Err(FunctionCallError::RespondToModel(format!(
+                        "Invalid agent_spawn.allow entry for {}: unknown role `{raw}`",
+                        caller_role.name()
+                    )));
+                };
+                allowed.push(role);
+            }
+            return Ok(Some(if allowed.is_empty() {
+                SpawnPermission::None
+            } else {
+                SpawnPermission::AllowList(allowed)
+            }));
+        }
+
+        Ok(None)
+    }
+
+    fn spawn_permission(
+        config: &Config,
+        caller_role: AgentRole,
+    ) -> Result<SpawnPermission, FunctionCallError> {
+        Ok(match config_spawn_permission(config, caller_role)? {
+            Some(permission) => permission,
+            None => default_spawn_permission(caller_role),
+        })
+    }
+
     #[derive(Debug, Deserialize)]
     struct SpawnAgentArgs {
+        /// Primary payload used by `coder` prompts.
+        #[serde(alias = "prompt")]
         message: String,
+        /// Canonical role selector.
         agent_type: Option<AgentRole>,
+        /// Oh-My-style alias for agent_type.
+        subagent_type: Option<AgentRole>,
+        /// Oh-My-style category selector (spawns a category-configured executor).
+        category: Option<String>,
+        /// Oh-My-style compatibility flag. Ignored.
+        run_in_background: Option<bool>,
+        /// Oh-My-style compatibility alias for an existing agent id.
+        session_id: Option<String>,
     }
 
     #[derive(Debug, Serialize)]
     struct SpawnAgentResult {
         agent_id: String,
+        task_id: String,
+        status: AgentStatus,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+    }
+
+    async fn wait_for_final_status(
+        session: &Session,
+        agent_id: ThreadId,
+    ) -> Result<AgentStatus, FunctionCallError> {
+        let mut rx = session
+            .services
+            .agent_control
+            .subscribe_status(agent_id)
+            .await
+            .map_err(|err| collab_agent_error(agent_id, err))?;
+        loop {
+            let status = rx.borrow().clone();
+            if is_final(&status) {
+                return Ok(status);
+            }
+            rx.changed()
+                .await
+                .map_err(|_| FunctionCallError::RespondToModel("agent status stream closed".to_string()))?;
+        }
     }
 
     pub async fn handle(
@@ -107,13 +264,132 @@ mod spawn {
         arguments: String,
     ) -> Result<ToolOutput, FunctionCallError> {
         let args: SpawnAgentArgs = parse_arguments(&arguments)?;
-        let agent_role = args.agent_type.unwrap_or(AgentRole::Default);
+        let run_in_background = args.run_in_background.unwrap_or(false);
         let prompt = args.message;
         if prompt.trim().is_empty() {
             return Err(FunctionCallError::RespondToModel(
                 "Empty message can't be sent to an agent".to_string(),
             ));
         }
+
+        // Oh-My-style invariant: `category` and `agent_type/subagent_type` are mutually exclusive.
+        if args.category.is_some() && (args.agent_type.is_some() || args.subagent_type.is_some()) {
+            return Err(FunctionCallError::RespondToModel(
+                "Provide EITHER category OR agent_type/subagent_type, not both.".to_string(),
+            ));
+        }
+
+        // Compatibility: treat session_id as "continue an existing agent thread" (send_input).
+        if let Some(session_id) = args.session_id {
+            let receiver_thread_id = agent_id(&session_id)?;
+            let session_source = turn.client.get_session_source();
+            if let SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+                parent_thread_id, ..
+            }) = session_source
+                && receiver_thread_id == parent_thread_id
+            {
+                return Err(FunctionCallError::RespondToModel(
+                    "Sub-agents cannot send_input to their parent thread".to_string(),
+                ));
+            }
+            session
+                .send_event(
+                    &turn,
+                    CollabAgentInteractionBeginEvent {
+                        call_id: call_id.clone(),
+                        sender_thread_id: session.conversation_id,
+                        receiver_thread_id,
+                        prompt: prompt.clone(),
+                    }
+                    .into(),
+                )
+                .await;
+            let result = session
+                .services
+                .agent_control
+                .send_prompt(receiver_thread_id, prompt.clone())
+                .await
+                .map_err(|err| collab_agent_error(receiver_thread_id, err));
+            let status = session
+                .services
+                .agent_control
+                .get_status(receiver_thread_id)
+                .await;
+            session
+                .send_event(
+                    &turn,
+                    CollabAgentInteractionEndEvent {
+                        call_id,
+                        sender_thread_id: session.conversation_id,
+                        receiver_thread_id,
+                        prompt,
+                        status: status.clone(),
+                    }
+                    .into(),
+                )
+                .await;
+            let _submission_id = result?;
+            let status = if run_in_background {
+                status
+            } else {
+                wait_for_final_status(session.as_ref(), receiver_thread_id).await?
+            };
+            let output = match &status {
+                AgentStatus::Completed(message) => message.clone(),
+                AgentStatus::Errored(error) => Some(error.clone()),
+                _ => None,
+            };
+            let agent_id = receiver_thread_id.to_string();
+            let content = serde_json::to_string(&SpawnAgentResult {
+                agent_id: agent_id.clone(),
+                task_id: agent_id,
+                status,
+                output,
+            })
+            .map_err(|err| {
+                FunctionCallError::Fatal(format!("failed to serialize spawn_agent result: {err}"))
+            })?;
+            return Ok(ToolOutput::Function {
+                content,
+                success: Some(true),
+                content_items: None,
+            });
+        }
+
+        let caller_role = turn
+            .client
+            .config()
+            .agent_role
+            .as_deref()
+            .and_then(AgentRole::from_name)
+            .unwrap_or(AgentRole::Default);
+
+        let agent_role = args
+            .agent_type
+            .or(args.subagent_type)
+            .unwrap_or_else(|| {
+                if args.category.is_some() {
+                    AgentRole::SisyphusJunior
+                } else {
+                    AgentRole::Default
+                }
+            });
+
+        let effective_target_role = if agent_role == AgentRole::Default {
+            caller_role
+        } else {
+            agent_role
+        };
+        let permission = spawn_permission(turn.client.config().as_ref(), caller_role)?;
+        if !permission.allows(effective_target_role) {
+            return Err(FunctionCallError::RespondToModel(format!(
+                "Agent role `{}` is not allowed to spawn `{}`. Allowed: {}.",
+                caller_role.name(),
+                effective_target_role.name(),
+                permission.describe()
+            )));
+        }
+
         let session_source = turn.client.get_session_source();
         let child_depth = next_thread_spawn_depth(&session_source);
         if exceeds_thread_spawn_depth_limit(child_depth) {
@@ -121,17 +397,6 @@ mod spawn {
                 "Agent depth limit reached. Solve the task yourself.".to_string(),
             ));
         }
-        session
-            .send_event(
-                &turn,
-                CollabAgentSpawnBeginEvent {
-                    call_id: call_id.clone(),
-                    sender_thread_id: session.conversation_id,
-                    prompt: prompt.clone(),
-                }
-                .into(),
-            )
-            .await;
         let mut config = build_agent_spawn_config(
             &session.get_base_instructions().await,
             turn.as_ref(),
@@ -140,6 +405,28 @@ mod spawn {
         agent_role
             .apply_to_config(&mut config)
             .map_err(FunctionCallError::RespondToModel)?;
+        if let Some(category) = args.category.as_deref()
+            && let Some(append) = category_prompt_append(category)
+        {
+            config.developer_instructions = Some(match config.developer_instructions.as_deref() {
+                None => append.to_string(),
+                Some(existing) if existing.trim().is_empty() => append.to_string(),
+                Some(existing) => format!("{existing}\n\n{append}"),
+            });
+        }
+        let resolved_agent_role = config.agent_role.clone();
+        session
+            .send_event(
+                &turn,
+                CollabAgentSpawnBeginEvent {
+                    call_id: call_id.clone(),
+                    sender_thread_id: session.conversation_id,
+                    agent_role: resolved_agent_role.clone(),
+                    prompt: prompt.clone(),
+                }
+                .into(),
+            )
+            .await;
 
         let result = session
             .services
@@ -168,6 +455,7 @@ mod spawn {
                     call_id,
                     sender_thread_id: session.conversation_id,
                     new_thread_id,
+                    agent_role: resolved_agent_role,
                     prompt,
                     status,
                 }
@@ -176,12 +464,25 @@ mod spawn {
             .await;
         let new_thread_id = result?;
 
+        let status = if run_in_background {
+            session.services.agent_control.get_status(new_thread_id).await
+        } else {
+            wait_for_final_status(session.as_ref(), new_thread_id).await?
+        };
+        let output = match &status {
+            AgentStatus::Completed(message) => message.clone(),
+            AgentStatus::Errored(error) => Some(error.clone()),
+            _ => None,
+        };
+
+        let agent_id = new_thread_id.to_string();
         let content = serde_json::to_string(&SpawnAgentResult {
-            agent_id: new_thread_id.to_string(),
+            agent_id: agent_id.clone(),
+            task_id: agent_id,
+            status,
+            output,
         })
-        .map_err(|err| {
-            FunctionCallError::Fatal(format!("failed to serialize spawn_agent result: {err}"))
-        })?;
+        .map_err(|err| FunctionCallError::Fatal(format!("failed to serialize spawn_agent result: {err}")))?;
 
         Ok(ToolOutput::Function {
             content,
@@ -193,6 +494,8 @@ mod spawn {
 
 mod send_input {
     use super::*;
+    use codex_protocol::protocol::SessionSource;
+    use codex_protocol::protocol::SubAgentSource;
     use std::sync::Arc;
 
     #[derive(Debug, Deserialize)]
@@ -216,6 +519,16 @@ mod send_input {
     ) -> Result<ToolOutput, FunctionCallError> {
         let args: SendInputArgs = parse_arguments(&arguments)?;
         let receiver_thread_id = agent_id(&args.id)?;
+        let session_source = turn.client.get_session_source();
+        if let SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+            parent_thread_id, ..
+        }) = session_source
+            && receiver_thread_id == parent_thread_id
+        {
+            return Err(FunctionCallError::RespondToModel(
+                "Sub-agents cannot send_input to their parent thread".to_string(),
+            ));
+        }
         let prompt = args.message;
         if prompt.trim().is_empty() {
             return Err(FunctionCallError::RespondToModel(
@@ -283,6 +596,8 @@ mod send_input {
 mod wait {
     use super::*;
     use crate::agent::status::is_final;
+    use codex_protocol::protocol::SessionSource;
+    use codex_protocol::protocol::SubAgentSource;
     use futures::FutureExt;
     use futures::StreamExt;
     use futures::stream::FuturesUnordered;
@@ -323,6 +638,18 @@ mod wait {
             .iter()
             .map(|id| agent_id(id))
             .collect::<Result<Vec<_>, _>>()?;
+        let session_source = turn.client.get_session_source();
+        if let SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+            parent_thread_id, ..
+        }) = session_source
+            && receiver_thread_ids
+                .iter()
+                .any(|receiver| *receiver == parent_thread_id)
+        {
+            return Err(FunctionCallError::RespondToModel(
+                "Sub-agents cannot wait on their parent thread".to_owned(),
+            ));
+        }
 
         // Validate timeout.
         // Very short timeouts encourage busy-polling loops in the orchestrator prompt and can
@@ -472,6 +799,8 @@ mod wait {
 
 pub mod close_agent {
     use super::*;
+    use codex_protocol::protocol::SessionSource;
+    use codex_protocol::protocol::SubAgentSource;
     use std::sync::Arc;
 
     #[derive(Debug, Deserialize, Serialize)]
@@ -487,6 +816,16 @@ pub mod close_agent {
     ) -> Result<ToolOutput, FunctionCallError> {
         let args: CloseAgentArgs = parse_arguments(&arguments)?;
         let agent_id = agent_id(&args.id)?;
+        let session_source = turn.client.get_session_source();
+        if let SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+            parent_thread_id, ..
+        }) = session_source
+            && agent_id == parent_thread_id
+        {
+            return Err(FunctionCallError::RespondToModel(
+                "Sub-agents cannot close their parent thread".to_string(),
+            ));
+        }
         session
             .send_event(
                 &turn,
@@ -550,6 +889,119 @@ pub mod close_agent {
         let content = serde_json::to_string(&CloseAgentResult { status }).map_err(|err| {
             FunctionCallError::Fatal(format!("failed to serialize close_agent result: {err}"))
         })?;
+
+        Ok(ToolOutput::Function {
+            content,
+            success: Some(true),
+            content_items: None,
+        })
+    }
+}
+
+mod background_output {
+    use super::*;
+    use serde::Deserialize;
+    use serde::Serialize;
+    use std::sync::Arc;
+
+    #[derive(Debug, Deserialize)]
+    struct BackgroundOutputArgs {
+        #[serde(alias = "id", alias = "agent_id")]
+        task_id: String,
+    }
+
+    #[derive(Debug, Serialize)]
+    struct BackgroundOutputResult {
+        agent_id: String,
+        status: AgentStatus,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+    }
+
+    pub async fn handle(
+        session: Arc<Session>,
+        _turn: Arc<TurnContext>,
+        _call_id: String,
+        arguments: String,
+    ) -> Result<ToolOutput, FunctionCallError> {
+        let args: BackgroundOutputArgs = parse_arguments(&arguments)?;
+        let receiver_thread_id = agent_id(&args.task_id)?;
+        let status = session.services.agent_control.get_status(receiver_thread_id).await;
+        let output = match &status {
+            AgentStatus::Completed(message) => message.clone(),
+            _ => None,
+        };
+
+        let content = serde_json::to_string(&BackgroundOutputResult {
+            agent_id: receiver_thread_id.to_string(),
+            status,
+            output,
+        })
+        .map_err(|err| {
+            FunctionCallError::Fatal(format!(
+                "failed to serialize background_output result: {err}"
+            ))
+        })?;
+
+        Ok(ToolOutput::Function {
+            content,
+            success: Some(true),
+            content_items: None,
+        })
+    }
+}
+
+mod background_cancel {
+    use super::*;
+    use serde::Deserialize;
+    use serde::Serialize;
+    use std::sync::Arc;
+
+    #[derive(Debug, Deserialize)]
+    struct BackgroundCancelArgs {
+        #[serde(default)]
+        all: bool,
+    }
+
+    #[derive(Debug, Serialize)]
+    struct BackgroundCancelResult {
+        requested: usize,
+        closed: usize,
+        agent_ids: Vec<String>,
+    }
+
+    pub async fn handle(
+        session: Arc<Session>,
+        _turn: Arc<TurnContext>,
+        _call_id: String,
+        arguments: String,
+    ) -> Result<ToolOutput, FunctionCallError> {
+        let args: BackgroundCancelArgs = parse_arguments(&arguments)?;
+        if !args.all {
+            return Err(FunctionCallError::RespondToModel(
+                "background_cancel currently requires all=true".to_string(),
+            ));
+        }
+
+        let spawned = session.services.agent_control.spawned_threads();
+        let requested = spawned.len();
+        let mut closed = 0usize;
+        let mut agent_ids = Vec::new();
+        for thread_id in spawned {
+            let result = session.services.agent_control.shutdown_agent(thread_id).await;
+            if result.is_ok() {
+                closed += 1;
+                agent_ids.push(thread_id.to_string());
+            }
+        }
+
+        let content =
+            serde_json::to_string(&BackgroundCancelResult { requested, closed, agent_ids })
+                .map_err(|err| {
+                    FunctionCallError::Fatal(format!(
+                        "failed to serialize background_cancel result: {err}"
+                    ))
+                })?;
 
         Ok(ToolOutput::Function {
             content,
@@ -840,6 +1292,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn send_input_rejects_parent_thread_for_subagents() {
+        let (session, mut turn) = make_session_and_context().await;
+        let parent_thread_id = ThreadId::new();
+        let session_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+            parent_thread_id,
+            depth: 1,
+        });
+        let transport_manager = turn.client.transport_manager();
+        turn.client = ModelClient::new(
+            turn.client.config(),
+            Some(session.services.auth_manager.clone()),
+            turn.client.get_model_info(),
+            turn.client.get_otel_manager(),
+            turn.client.get_provider(),
+            turn.client.get_reasoning_effort(),
+            turn.client.get_reasoning_summary(),
+            session.conversation_id,
+            session_source,
+            transport_manager,
+        );
+
+        let invocation = invocation(
+            Arc::new(session),
+            Arc::new(turn),
+            "send_input",
+            function_payload(json!({"id": parent_thread_id.to_string(), "message": "hi"})),
+        );
+        let Err(err) = CollabHandler.handle(invocation).await else {
+            panic!("parent thread message should be rejected");
+        };
+        assert_eq!(
+            err,
+            FunctionCallError::RespondToModel(
+                "Sub-agents cannot send_input to their parent thread".to_string()
+            )
+        );
+    }
+
+    #[tokio::test]
     async fn send_input_reports_missing_agent() {
         let (mut session, turn) = make_session_and_context().await;
         let manager = thread_manager();
@@ -942,6 +1433,45 @@ mod tests {
             panic!("expected respond-to-model error");
         };
         assert!(msg.starts_with("invalid agent id invalid:"));
+    }
+
+    #[tokio::test]
+    async fn wait_rejects_parent_thread_for_subagents() {
+        let (session, mut turn) = make_session_and_context().await;
+        let parent_thread_id = ThreadId::new();
+        let session_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+            parent_thread_id,
+            depth: 1,
+        });
+        let transport_manager = turn.client.transport_manager();
+        turn.client = ModelClient::new(
+            turn.client.config(),
+            Some(session.services.auth_manager.clone()),
+            turn.client.get_model_info(),
+            turn.client.get_otel_manager(),
+            turn.client.get_provider(),
+            turn.client.get_reasoning_effort(),
+            turn.client.get_reasoning_summary(),
+            session.conversation_id,
+            session_source,
+            transport_manager,
+        );
+
+        let invocation = invocation(
+            Arc::new(session),
+            Arc::new(turn),
+            "wait",
+            function_payload(json!({"ids": [parent_thread_id.to_string()]})),
+        );
+        let Err(err) = CollabHandler.handle(invocation).await else {
+            panic!("parent thread wait should be rejected");
+        };
+        assert_eq!(
+            err,
+            FunctionCallError::RespondToModel(
+                "Sub-agents cannot wait on their parent thread".to_string()
+            )
+        );
     }
 
     #[tokio::test]
@@ -1131,6 +1661,45 @@ mod tests {
             }
         );
         assert_eq!(success, None);
+    }
+
+    #[tokio::test]
+    async fn close_agent_rejects_parent_thread_for_subagents() {
+        let (session, mut turn) = make_session_and_context().await;
+        let parent_thread_id = ThreadId::new();
+        let session_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+            parent_thread_id,
+            depth: 1,
+        });
+        let transport_manager = turn.client.transport_manager();
+        turn.client = ModelClient::new(
+            turn.client.config(),
+            Some(session.services.auth_manager.clone()),
+            turn.client.get_model_info(),
+            turn.client.get_otel_manager(),
+            turn.client.get_provider(),
+            turn.client.get_reasoning_effort(),
+            turn.client.get_reasoning_summary(),
+            session.conversation_id,
+            session_source,
+            transport_manager,
+        );
+
+        let invocation = invocation(
+            Arc::new(session),
+            Arc::new(turn),
+            "close_agent",
+            function_payload(json!({"id": parent_thread_id.to_string()})),
+        );
+        let Err(err) = CollabHandler.handle(invocation).await else {
+            panic!("parent thread close should be rejected");
+        };
+        assert_eq!(
+            err,
+            FunctionCallError::RespondToModel(
+                "Sub-agents cannot close their parent thread".to_string()
+            )
+        );
     }
 
     #[tokio::test]

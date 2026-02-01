@@ -119,6 +119,11 @@ impl AgentControl {
         thread.agent_status().await
     }
 
+    /// Returns the set of agent thread ids spawned through this `AgentControl` instance.
+    pub(crate) fn spawned_threads(&self) -> Vec<ThreadId> {
+        self.state.spawned_threads()
+    }
+
     /// Subscribe to status updates for `agent_id`, yielding the latest value and changes.
     pub(crate) async fn subscribe_status(
         &self,

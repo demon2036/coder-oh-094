@@ -946,12 +946,14 @@ pub(crate) fn new_session_info(
 ) -> SessionInfoCell {
     let SessionConfiguredEvent {
         model,
+        agent_role,
         reasoning_effort,
         ..
     } = event;
     // Header box rendered as history (so it appears at the very top)
     let header = SessionHeaderHistoryCell::new(
         model.clone(),
+        agent_role,
         reasoning_effort,
         config.cwd.clone(),
         CODEX_CLI_VERSION,
@@ -1029,6 +1031,7 @@ pub(crate) struct SessionHeaderHistoryCell {
     version: &'static str,
     model: String,
     model_style: Style,
+    agent_role: Option<String>,
     reasoning_effort: Option<ReasoningEffortConfig>,
     directory: PathBuf,
 }
@@ -1036,6 +1039,7 @@ pub(crate) struct SessionHeaderHistoryCell {
 impl SessionHeaderHistoryCell {
     pub(crate) fn new(
         model: String,
+        agent_role: Option<String>,
         reasoning_effort: Option<ReasoningEffortConfig>,
         directory: PathBuf,
         version: &'static str,
@@ -1043,6 +1047,7 @@ impl SessionHeaderHistoryCell {
         Self::new_with_style(
             model,
             Style::default(),
+            agent_role,
             reasoning_effort,
             directory,
             version,
@@ -1052,6 +1057,7 @@ impl SessionHeaderHistoryCell {
     pub(crate) fn new_with_style(
         model: String,
         model_style: Style,
+        agent_role: Option<String>,
         reasoning_effort: Option<ReasoningEffortConfig>,
         directory: PathBuf,
         version: &'static str,
@@ -1060,6 +1066,7 @@ impl SessionHeaderHistoryCell {
             version,
             model,
             model_style,
+            agent_role,
             reasoning_effort,
             directory,
         }
@@ -1115,7 +1122,7 @@ impl HistoryCell for SessionHeaderHistoryCell {
         // Title line rendered inside the box: ">_ OpenAI Codex (vX)"
         let title_spans: Vec<Span<'static>> = vec![
             Span::from(">_ ").dim(),
-            Span::from("OpenAI Codex").bold(),
+            Span::from("Coder").bold(),
             Span::from(" ").dim(),
             Span::from(format!("(v{})", self.version)).dim(),
         ];
@@ -1146,6 +1153,19 @@ impl HistoryCell for SessionHeaderHistoryCell {
             spans
         };
 
+        let agent_role = self
+            .agent_role
+            .as_deref()
+            .filter(|role| !role.trim().is_empty());
+        let agent_spans = agent_role.map(|role| {
+            let agent_label = format!(
+                "{agent_label:<label_width$}",
+                agent_label = "agent:",
+                label_width = label_width
+            );
+            vec![Span::from(format!("{agent_label} ")).dim(), Span::from(role.to_string())]
+        });
+
         let dir_label = format!("{DIR_LABEL:<label_width$}");
         let dir_prefix = format!("{dir_label} ");
         let dir_prefix_width = UnicodeWidthStr::width(dir_prefix.as_str());
@@ -1153,12 +1173,15 @@ impl HistoryCell for SessionHeaderHistoryCell {
         let dir = self.format_directory(Some(dir_max_width));
         let dir_spans = vec![Span::from(dir_prefix).dim(), Span::from(dir)];
 
-        let lines = vec![
+        let mut lines = vec![
             make_row(title_spans),
             make_row(Vec::new()),
             make_row(model_spans),
-            make_row(dir_spans),
         ];
+        if let Some(agent_spans) = agent_spans {
+            lines.push(make_row(agent_spans));
+        }
+        lines.push(make_row(dir_spans));
 
         with_border(lines)
     }
@@ -2722,6 +2745,7 @@ mod tests {
     fn session_header_includes_reasoning_level_when_present() {
         let cell = SessionHeaderHistoryCell::new(
             "gpt-4o".to_string(),
+            None,
             Some(ReasoningEffortConfig::High),
             std::env::temp_dir(),
             "test",

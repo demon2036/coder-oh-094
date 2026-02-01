@@ -6,6 +6,24 @@
       "description": "A path that is guaranteed to be absolute and normalized (though it is not guaranteed to be canonicalized or exist on the filesystem).\n\nIMPORTANT: When deserializing an `AbsolutePathBuf`, a base path must be set using [AbsolutePathBufGuard::new]. If no base path is set, the deserialization will fail unless the path being deserialized is already absolute.",
       "type": "string"
     },
+    "AgentSpawnConfig": {
+      "additionalProperties": false,
+      "description": "Configuration for which agent roles are allowed to spawn other agent roles.\n\nThis is intended to support Oh-My-OpenCode-style systems where some executor agents (like `sisyphus-junior`) are allowed to spawn *read-only* research agents (like `explore`/`librarian`) without granting full orchestration.",
+      "properties": {
+        "allow": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "description": "A per-caller allowlist of spawn targets, keyed by agent role name.\n\nExample: ```toml [agent_spawn] allow = { \"sisyphus-junior\" = [\"explore\", \"librarian\"] } ```\n\nSpecial value: `[\"*\"]` means allow all roles.",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
     "AgentsToml": {
       "additionalProperties": false,
       "properties": {
@@ -125,6 +143,10 @@
       "additionalProperties": false,
       "description": "Collection of common configuration options that a user can define as a unit in `config.toml`.",
       "properties": {
+        "agent_role": {
+          "description": "Optional default agent role/persona for this profile (for example: \"atlas\").",
+          "type": "string"
+        },
         "analytics": {
           "$ref": "#/definitions/AnalyticsConfigToml"
         },
@@ -1108,6 +1130,22 @@
   },
   "description": "Base config deserialized from ~/.codex/config.toml.",
   "properties": {
+    "agent_role": {
+      "default": null,
+      "description": "Optional default agent role/persona identifier (for example: \"atlas\").",
+      "type": "string"
+    },
+    "agent_spawn": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/AgentSpawnConfig"
+        }
+      ],
+      "default": {
+        "allow": {}
+      },
+      "description": "Agent-to-agent spawn policy configuration."
+    },
     "agents": {
       "allOf": [
         {

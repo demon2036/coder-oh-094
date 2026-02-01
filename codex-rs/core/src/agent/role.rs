@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::features::Feature;
 use crate::protocol::SandboxPolicy;
 use codex_protocol::openai_models::ReasoningEffort;
 use serde::Deserialize;
@@ -6,16 +7,39 @@ use serde::Serialize;
 
 /// Base instructions for the orchestrator role.
 const ORCHESTRATOR_PROMPT: &str = include_str!("../../templates/agents/orchestrator.md");
+/// Oh-My-style prompts (Codex-adapted) for the `coder` fork.
+const ATLAS_PROMPT: &str = include_str!("../../templates/coder_agents/atlas.md");
+const EXPLORE_PROMPT: &str = include_str!("../../templates/coder_agents/explore.md");
+const LIBRARIAN_PROMPT: &str = include_str!("../../templates/coder_agents/librarian.md");
+const METIS_PROMPT: &str = include_str!("../../templates/coder_agents/metis.md");
+const MOMUS_PROMPT: &str = include_str!("../../templates/coder_agents/momus.md");
+const MULTIMODAL_LOOKER_PROMPT: &str =
+    include_str!("../../templates/coder_agents/multimodal-looker.md");
+const ORACLE_PROMPT: &str = include_str!("../../templates/coder_agents/oracle.md");
+const PROMETHEUS_PROMPT: &str = include_str!("../../templates/coder_agents/prometheus.md");
+const SISYPHUS_PROMPT: &str = include_str!("../../templates/coder_agents/sisyphus.md");
+const SISYPHUS_JUNIOR_PROMPT: &str =
+    include_str!("../../templates/coder_agents/sisyphus-junior.md");
 /// Default model override used.
 // TODO(jif) update when we have something smarter.
 const EXPLORER_MODEL: &str = "gpt-5.2-codex";
 
 /// Enumerated list of all supported agent roles.
-const ALL_ROLES: [AgentRole; 3] = [
+const ALL_ROLES: [AgentRole; 13] = [
     AgentRole::Default,
+    AgentRole::Sisyphus,
+    AgentRole::Atlas,
+    AgentRole::Prometheus,
+    AgentRole::Metis,
+    AgentRole::Momus,
+    AgentRole::Oracle,
+    AgentRole::Librarian,
+    AgentRole::Explore,
+    AgentRole::MultimodalLooker,
+    AgentRole::SisyphusJunior,
     AgentRole::Explorer,
     AgentRole::Worker,
-    // TODO(jif) add when we have stable prompts + models
+    // TODO(jif) keep for backwards-compat; not shown by default
     // AgentRole::Orchestrator,
 ];
 
@@ -27,6 +51,28 @@ pub enum AgentRole {
     Default,
     /// Coordination-only agent that delegates to workers.
     Orchestrator,
+    /// Oh-My-style primary orchestrator prompt.
+    Sisyphus,
+    /// Oh-My-style orchestrator prompt.
+    Atlas,
+    /// Planning-only prompt.
+    Prometheus,
+    /// Pre-planning gap finder (read-only).
+    Metis,
+    /// Plan reviewer (read-only).
+    Momus,
+    /// High-IQ consultation agent (read-only).
+    Oracle,
+    /// External research agent (read-only).
+    Librarian,
+    /// Codebase grep/search agent (read-only).
+    Explore,
+    /// Media interpretation agent (read-only).
+    #[serde(rename = "multimodal-looker", alias = "multimodal_looker")]
+    MultimodalLooker,
+    /// Focused executor prompt. MUST NOT delegate.
+    #[serde(rename = "sisyphus-junior", alias = "sisyphus_junior")]
+    SisyphusJunior,
     /// Task-executing agent with a fixed model override.
     Worker,
     /// Task-executing agent with a fixed model override.
@@ -49,6 +95,59 @@ pub struct AgentProfile {
 }
 
 impl AgentRole {
+    pub fn name(self) -> &'static str {
+        match self {
+            AgentRole::Default => "default",
+            AgentRole::Orchestrator => "orchestrator",
+            AgentRole::Sisyphus => "sisyphus",
+            AgentRole::Atlas => "atlas",
+            AgentRole::Prometheus => "prometheus",
+            AgentRole::Metis => "metis",
+            AgentRole::Momus => "momus",
+            AgentRole::Oracle => "oracle",
+            AgentRole::Librarian => "librarian",
+            AgentRole::Explore => "explore",
+            AgentRole::MultimodalLooker => "multimodal-looker",
+            AgentRole::SisyphusJunior => "sisyphus-junior",
+            AgentRole::Worker => "worker",
+            AgentRole::Explorer => "explorer",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        let normalized = name.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "default" => Some(AgentRole::Default),
+            "orchestrator" => Some(AgentRole::Orchestrator),
+            "sisyphus" => Some(AgentRole::Sisyphus),
+            "atlas" => Some(AgentRole::Atlas),
+            "prometheus" => Some(AgentRole::Prometheus),
+            "metis" => Some(AgentRole::Metis),
+            "momus" => Some(AgentRole::Momus),
+            "oracle" => Some(AgentRole::Oracle),
+            "librarian" => Some(AgentRole::Librarian),
+            "explore" => Some(AgentRole::Explore),
+            "multimodal-looker" | "multimodal_looker" => Some(AgentRole::MultimodalLooker),
+            "sisyphus-junior" | "sisyphus_junior" => Some(AgentRole::SisyphusJunior),
+            "worker" => Some(AgentRole::Worker),
+            "explorer" => Some(AgentRole::Explorer),
+            _ => None,
+        }
+    }
+
+    /// Returns true if this agent should be allowed to orchestrate other agents (i.e. retain
+    /// collab tools like `spawn_agent`) when spawned as a sub-agent.
+    pub fn allows_collab_tools(self) -> bool {
+        matches!(
+            self,
+            AgentRole::Default
+                | AgentRole::Sisyphus
+                | AgentRole::Atlas
+                | AgentRole::Orchestrator
+                | AgentRole::SisyphusJunior
+        )
+    }
+
     /// Returns the string values used by JSON schema enums.
     pub fn enum_values() -> Vec<String> {
         ALL_ROLES
@@ -75,6 +174,64 @@ impl AgentRole {
             AgentRole::Default => AgentProfile::default(),
             AgentRole::Orchestrator => AgentProfile {
                 base_instructions: Some(ORCHESTRATOR_PROMPT),
+                ..Default::default()
+            },
+            AgentRole::Sisyphus => AgentProfile {
+                base_instructions: Some(SISYPHUS_PROMPT),
+                description: r#"Oh-My-style orchestration agent (delegates; verifies; can implement when needed)."#,
+                ..Default::default()
+            },
+            AgentRole::Atlas => AgentProfile {
+                base_instructions: Some(ATLAS_PROMPT),
+                read_only: true,
+                description: r#"Master orchestrator. Delegates tasks, verifies results, does not implement code directly."#,
+                ..Default::default()
+            },
+            AgentRole::Prometheus => AgentProfile {
+                base_instructions: Some(PROMETHEUS_PROMPT),
+                read_only: true,
+                description: r#"Plan-only agent. Produces an executable markdown plan; no code changes."#,
+                ..Default::default()
+            },
+            AgentRole::Metis => AgentProfile {
+                base_instructions: Some(METIS_PROMPT),
+                read_only: true,
+                description: r#"Pre-planning gap finder. Identifies risks, missing info, and planning guardrails (read-only)."#,
+                ..Default::default()
+            },
+            AgentRole::Momus => AgentProfile {
+                base_instructions: Some(MOMUS_PROMPT),
+                read_only: true,
+                description: r#"Practical plan reviewer. Finds only blocking issues; read-only."#,
+                ..Default::default()
+            },
+            AgentRole::Oracle => AgentProfile {
+                base_instructions: Some(ORACLE_PROMPT),
+                read_only: true,
+                description: r#"Read-only consultation agent for hard debugging and architecture."#,
+                ..Default::default()
+            },
+            AgentRole::Librarian => AgentProfile {
+                base_instructions: Some(LIBRARIAN_PROMPT),
+                read_only: true,
+                description: r#"External docs/OSS research agent (evidence-first; read-only)."#,
+                ..Default::default()
+            },
+            AgentRole::Explore => AgentProfile {
+                base_instructions: Some(EXPLORE_PROMPT),
+                read_only: true,
+                description: r#"Read-only codebase search agent (find files/patterns fast)."#,
+                ..Default::default()
+            },
+            AgentRole::MultimodalLooker => AgentProfile {
+                base_instructions: Some(MULTIMODAL_LOOKER_PROMPT),
+                read_only: true,
+                description: r#"Read-only media interpretation agent for PDFs/images/diagrams."#,
+                ..Default::default()
+            },
+            AgentRole::SisyphusJunior => AgentProfile {
+                base_instructions: Some(SISYPHUS_JUNIOR_PROMPT),
+                description: r#"Focused executor (writes code; runs commands; MUST NOT delegate)."#,
                 ..Default::default()
             },
             AgentRole::Worker => AgentProfile {
@@ -111,14 +268,24 @@ Rules:
     /// Applies this role's profile onto the provided config.
     pub fn apply_to_config(self, config: &mut Config) -> Result<(), String> {
         let profile = self.profile();
+        if !matches!(self, AgentRole::Default) {
+            config.agent_role = Some(self.name().to_string());
+        }
         if let Some(base_instructions) = profile.base_instructions {
-            config.base_instructions = Some(base_instructions.to_string());
+            config.developer_instructions = Some(match config.developer_instructions.as_deref() {
+                None => base_instructions.to_string(),
+                Some(existing) if existing.trim().is_empty() => base_instructions.to_string(),
+                Some(existing) => format!("{base_instructions}\n\n{existing}"),
+            });
         }
         if let Some(model) = profile.model {
             config.model = Some(model.to_string());
         }
         if let Some(reasoning_effort) = profile.reasoning_effort {
             config.model_reasoning_effort = Some(reasoning_effort)
+        }
+        if !self.allows_collab_tools() {
+            config.features.disable(Feature::Collab);
         }
         if profile.read_only {
             config

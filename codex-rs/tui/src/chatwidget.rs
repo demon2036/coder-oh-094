@@ -520,6 +520,7 @@ pub(crate) struct ChatWidget {
     retry_status_header: Option<String>,
     thread_id: Option<ThreadId>,
     thread_name: Option<String>,
+    agent_role: Option<String>,
     forked_from: Option<ThreadId>,
     frame_requester: FrameRequester,
     // Whether to include the initial welcome banner on session configured
@@ -798,6 +799,7 @@ impl ChatWidget {
         self.bottom_pane.set_connectors_snapshot(None);
         self.thread_id = Some(event.session_id);
         self.thread_name = event.thread_name.clone();
+        self.agent_role = event.agent_role.clone();
         self.forked_from = event.forked_from_id;
         self.current_rollout_path = event.rollout_path.clone();
         let initial_messages = event.initial_messages.clone();
@@ -2276,6 +2278,7 @@ impl ChatWidget {
             retry_status_header: None,
             thread_id: None,
             thread_name: None,
+            agent_role: None,
             forked_from: None,
             queued_user_messages: VecDeque::new(),
             show_welcome_banner: is_first_run,
@@ -2421,6 +2424,7 @@ impl ChatWidget {
             retry_status_header: None,
             thread_id: None,
             thread_name: None,
+            agent_role: None,
             forked_from: None,
             saw_plan_update_this_turn: false,
             saw_plan_item_this_turn: false,
@@ -2555,6 +2559,7 @@ impl ChatWidget {
             retry_status_header: None,
             thread_id: None,
             thread_name: None,
+            agent_role: None,
             forked_from: None,
             queued_user_messages: VecDeque::new(),
             show_welcome_banner: false,
@@ -2659,6 +2664,16 @@ impl ChatWidget {
         }
 
         match key_event {
+            KeyEvent {
+                code: KeyCode::Tab,
+                kind: KeyEventKind::Press,
+                ..
+            } if !self.bottom_pane.is_task_running()
+                && self.bottom_pane.no_modal_or_popup_active()
+                && self.bottom_pane.composer_is_empty() =>
+            {
+                self.app_event_tx.send(AppEvent::OpenAgentRolePicker);
+            }
             KeyEvent {
                 code: KeyCode::BackTab,
                 kind: KeyEventKind::Press,
@@ -2862,7 +2877,10 @@ impl ChatWidget {
                 self.open_collaboration_modes_popup();
             }
             SlashCommand::Agent => {
-                self.app_event_tx.send(AppEvent::OpenAgentPicker);
+                self.app_event_tx.send(AppEvent::OpenAgentRolePicker);
+            }
+            SlashCommand::AgentConfig => {
+                self.add_agent_config_output();
             }
             SlashCommand::Approvals => {
                 self.open_approvals_popup();
@@ -3632,6 +3650,69 @@ impl ChatWidget {
         self.request_redraw();
     }
 
+    pub(crate) fn add_agent_config_output(&mut self) {
+        use ratatui::text::Line;
+        use ratatui::text::Span;
+
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        lines.push(vec![Span::from("/agent-config").magenta()].into());
+
+        let config_path = self.config.codex_home.join("config.toml");
+        lines.push(
+            vec![
+                Span::from("Config: ").dim(),
+                Span::from(config_path.display().to_string()),
+            ]
+            .into(),
+        );
+
+        let agent_role = self
+            .agent_role
+            .clone()
+            .unwrap_or_else(|| "unknown".to_string());
+        lines.push(vec![Span::from("Active agent: ").dim(), Span::from(agent_role)].into());
+
+        lines.push(Line::from(""));
+        lines.push(vec![Span::from("Defaults:").bold()].into());
+        lines.push(Line::from("  atlas/sisyphus/orchestrator -> *"));
+        lines.push(Line::from("  sisyphus-junior -> explore, librarian"));
+        lines.push(Line::from("  others -> (none)"));
+
+        let mut overrides: Vec<(String, Vec<String>)> = self
+            .config
+            .agent_spawn
+            .allow
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        overrides.sort_by(|(left, _), (right, _)| left.cmp(right));
+
+        lines.push(Line::from(""));
+        lines.push(vec![Span::from("Overrides (from config):").bold()].into());
+        if overrides.is_empty() {
+            lines.push(Line::from("  (none)"));
+        } else {
+            for (caller, targets) in overrides {
+                let rendered = if targets.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    targets.join(", ")
+                };
+                lines.push(Line::from(format!("  {caller} -> {rendered}")));
+            }
+        }
+
+        lines.push(Line::from(""));
+        lines.push(vec![Span::from("Example config:").bold()].into());
+        lines.push(Line::from("  [agent_spawn]"));
+        lines.push(Line::from(
+            "  allow = { \"sisyphus-junior\" = [\"explore\", \"librarian\"] }",
+        ));
+        lines.push(Line::from("  # Use [\"*\"] to allow all roles."));
+
+        self.add_to_history(history_cell::PlainHistoryCell::new(lines));
+    }
+
     pub(crate) fn add_status_output(&mut self) {
         let default_usage = TokenUsage::default();
         let token_info = self.token_info.as_ref();
@@ -3647,6 +3728,7 @@ impl ChatWidget {
             total_usage,
             &self.thread_id,
             self.thread_name.clone(),
+            self.agent_role.clone(),
             self.forked_from,
             self.rate_limit_snapshot.as_ref(),
             self.plan_type,
@@ -5404,6 +5486,7 @@ impl ChatWidget {
         Box::new(history_cell::SessionHeaderHistoryCell::new_with_style(
             DEFAULT_MODEL_DISPLAY_NAME.to_string(),
             placeholder_style,
+            config.agent_role.clone(),
             None,
             config.cwd.clone(),
             CODEX_CLI_VERSION,
@@ -5990,6 +6073,10 @@ impl ChatWidget {
 
     pub(crate) fn thread_name(&self) -> Option<String> {
         self.thread_name.clone()
+    }
+
+    pub(crate) fn agent_role(&self) -> Option<String> {
+        self.agent_role.clone()
     }
     pub(crate) fn rollout_path(&self) -> Option<PathBuf> {
         self.current_rollout_path.clone()

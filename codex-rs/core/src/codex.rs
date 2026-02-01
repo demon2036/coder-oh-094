@@ -301,6 +301,18 @@ impl Codex {
             config.features.disable(Feature::Collab);
         }
 
+        if let Some(raw_agent_role) = config.agent_role.clone() {
+            let Some(agent_role) = crate::agent::AgentRole::from_name(&raw_agent_role) else {
+                return Err(CodexErr::Fatal(format!(
+                    "Invalid agent_role `{raw_agent_role}`. Expected one of: atlas, sisyphus, prometheus, metis, momus, oracle, librarian, explore, multimodal-looker, sisyphus-junior."
+                )));
+            };
+            agent_role
+                .apply_to_config(&mut config)
+                .map_err(CodexErr::Fatal)?;
+            config.agent_role = Some(agent_role.name().to_string());
+        }
+
         let enabled_skills = loaded_skills.enabled_skills();
         let user_instructions = get_user_instructions(&config, Some(&enabled_skills)).await;
 
@@ -365,6 +377,7 @@ impl Codex {
             cwd: config.cwd.clone(),
             codex_home: config.codex_home.clone(),
             thread_name: None,
+            agent_role: config.agent_role.clone(),
             original_config_do_not_use: Arc::clone(&config),
             session_source,
             dynamic_tools,
@@ -560,6 +573,8 @@ pub(crate) struct SessionConfiguration {
     codex_home: PathBuf,
     /// Optional user-facing name for the thread, updated during the session.
     thread_name: Option<String>,
+    /// Optional agent role/persona identifier for this thread (e.g. "atlas").
+    agent_role: Option<String>,
 
     // TODO(pakrym): Remove config from here
     original_config_do_not_use: Arc<Config>,
@@ -575,6 +590,7 @@ impl SessionConfiguration {
 
     fn thread_config_snapshot(&self) -> ThreadConfigSnapshot {
         ThreadConfigSnapshot {
+            agent_role: self.agent_role.clone(),
             model: self.collaboration_mode.model().to_string(),
             model_provider_id: self.original_config_do_not_use.model_provider_id.clone(),
             approval_policy: self.approval_policy.value(),
@@ -946,6 +962,7 @@ impl Session {
                 session_id: conversation_id,
                 forked_from_id,
                 thread_name: session_configuration.thread_name.clone(),
+                agent_role: session_configuration.agent_role.clone(),
                 model: session_configuration.collaboration_mode.model().to_string(),
                 model_provider_id: config.model_provider_id.clone(),
                 approval_policy: session_configuration.approval_policy.value(),
@@ -4940,6 +4957,7 @@ mod tests {
             cwd: config.cwd.clone(),
             codex_home: config.codex_home.clone(),
             thread_name: None,
+            agent_role: None,
             original_config_do_not_use: Arc::clone(&config),
             session_source: SessionSource::Exec,
             dynamic_tools: Vec::new(),
@@ -5023,6 +5041,7 @@ mod tests {
             cwd: config.cwd.clone(),
             codex_home: config.codex_home.clone(),
             thread_name: None,
+            agent_role: None,
             original_config_do_not_use: Arc::clone(&config),
             session_source: SessionSource::Exec,
             dynamic_tools: Vec::new(),
@@ -5290,6 +5309,7 @@ mod tests {
             cwd: config.cwd.clone(),
             codex_home: config.codex_home.clone(),
             thread_name: None,
+            agent_role: None,
             original_config_do_not_use: Arc::clone(&config),
             session_source: SessionSource::Exec,
             dynamic_tools: Vec::new(),
@@ -5410,6 +5430,7 @@ mod tests {
             cwd: config.cwd.clone(),
             codex_home: config.codex_home.clone(),
             thread_name: None,
+            agent_role: None,
             original_config_do_not_use: Arc::clone(&config),
             session_source: SessionSource::Exec,
             dynamic_tools: Vec::new(),

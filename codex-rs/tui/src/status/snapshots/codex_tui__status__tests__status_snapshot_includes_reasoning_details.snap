@@ -1,16 +1,18 @@
 ---
 source: tui/src/status/tests.rs
+assertion_line: 171
 expression: sanitized
 ---
 /status
 
 ╭───────────────────────────────────────────────────────────────────────────╮
-│  >_ OpenAI Codex (v0.0.0)                                                 │
+│  >_ Coder (v0.0.0)                                                        │
 │                                                                           │
 │ Visit https://chatgpt.com/codex/settings/usage for up-to-date             │
 │ information on rate limits and credits                                    │
 │                                                                           │
 │  Model:            gpt-5.1-codex-max (reasoning high, summaries detailed) │
+│  Agent:            atlas                                                  │
 │  Directory: [[workspace]]                                                 │
 │  Approval:         on-request                                             │
 │  Sandbox:          workspace-write                                        │

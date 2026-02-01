@@ -50,10 +50,12 @@ pub(crate) struct ConnectorsSnapshot {
 #[derive(Debug)]
 pub(crate) enum AppEvent {
     CodexEvent(Event),
-    /// Open the agent picker for switching active threads.
-    OpenAgentPicker,
+    /// Open the agent role picker for switching personas (Atlas, etc.).
+    OpenAgentRolePicker,
     /// Switch the active thread to the selected agent.
     SelectAgentThread(ThreadId),
+    /// Switch the active persona/role (creating a new thread if needed).
+    SelectAgentRole(String),
 
     /// Start a new session.
     NewSession,
