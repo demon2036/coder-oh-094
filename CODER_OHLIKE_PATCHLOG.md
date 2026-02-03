@@ -334,3 +334,25 @@ This file tracks every source change made to implement an Oh-My-OpenCode-like mu
 - Expected behavior: Build succeeds; spawn permission enforcement reads the active `Config` without type mismatches.
 - Change: Fixed `spawn_agent(session_id=...)` sync path to avoid moving `status` into UI events before returning it.
 - Expected behavior: `run_in_background=false` resumes return `{status, output?}` reliably without borrow/move errors.
+
+## 2026-02-03
+
+### `codex-cli/codex-rs/core/src/config/mod.rs`
+- Change: Forward-ported the Oh-like `agent_role` configuration onto `rust-v0.94.0` where `personality` is the stable config key; removed the fork’s legacy `model_personality` plumbing during conflict resolution.
+- Expected behavior: `coder` keeps the Oh-like role system while using upstream `personality` config; configs that previously set `model_personality` should switch to `personality`.
+
+### `codex-cli/codex-rs/exec/src/lib.rs`
+- Change: Forward-ported `ConfigOverrides` mapping to use `personality` (0.94) instead of `model_personality` (0.93 fork) while preserving `agent_role`.
+- Expected behavior: `coder exec` builds and respects `-c agent_role=...` and `-c personality=...` overrides.
+
+### `codex-cli/codex-rs/tui/src/status/snapshots/*.snap`
+- Change: Accepted updated status-line snapshots to reflect the `coder` version header (`Coder (v0.94.0)`).
+- Expected behavior: `codex-tui` snapshot tests pass on 0.94.
+
+### `codex-cli/codex-rs/mcp-server/tests/common/mcp_process.rs`
+- Change: Updated the MCP test harness to expect the runtime `build_version` rather than the placeholder `"0.0.0"`.
+- Expected behavior: MCP protocol JSON includes the correct `version` field on 0.94.
+
+### `codex-cli/codex-rs/Cargo.lock`
+- Change: Updated lockfile entries so workspace crates report version `0.94.0` (matching `[workspace.package]`), instead of `0.0.0`.
+- Expected behavior: Local builds/tests no longer rewrite `Cargo.lock` just to reflect workspace crate versions.
