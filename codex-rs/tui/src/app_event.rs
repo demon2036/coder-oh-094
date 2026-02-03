@@ -8,6 +8,7 @@
 //! Exit is modelled explicitly via `AppEvent::Exit(ExitMode)` so callers can request shutdown-first
 //! quits without reaching into the app loop or coupling to shutdown/exit sequencing.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use codex_chatgpt::connectors::AppInfo;
@@ -210,6 +211,11 @@ pub(crate) enum AppEvent {
     /// Update feature flags and persist them to the top-level config.
     UpdateFeatureFlags {
         updates: Vec<(Feature, bool)>,
+    },
+
+    /// Update agent spawn permissions and persist them to config.toml.
+    UpdateAgentSpawnAllow {
+        allow: HashMap<String, Vec<String>>,
     },
 
     /// Update whether the full access warning prompt has been acknowledged.

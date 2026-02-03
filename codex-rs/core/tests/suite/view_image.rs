@@ -526,6 +526,9 @@ async fn view_image_tool_errors_when_file_missing() -> anyhow::Result<()> {
 async fn replaces_invalid_local_image_after_bad_request() -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
 
+    use wiremock::ResponseTemplate;
+    use wiremock::matchers::body_string_contains;
+
     let server = start_mock_server().await;
 
     const INVALID_IMAGE_ERROR: &str =

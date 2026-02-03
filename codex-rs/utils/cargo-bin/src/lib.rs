@@ -2,6 +2,9 @@ use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Mutex;
+use std::sync::OnceLock;
 
 pub use runfiles;
 
@@ -42,6 +45,13 @@ pub fn cargo_bin(name: &str) -> Result<PathBuf, CargoBinError> {
             return resolve_bin_from_env(key, value);
         }
     }
+
+    if let Some(path) = cargo_bin_from_target_dir(name)
+        && path.exists()
+    {
+        return Ok(path);
+    }
+
     match assert_cmd::Command::cargo_bin(name) {
         Ok(cmd) => {
             let mut path = PathBuf::from(cmd.get_program());
@@ -59,11 +69,29 @@ pub fn cargo_bin(name: &str) -> Result<PathBuf, CargoBinError> {
                 })
             }
         }
-        Err(err) => Err(CargoBinError::NotFound {
-            name: name.to_owned(),
-            env_keys,
-            fallback: format!("assert_cmd fallback failed: {err}"),
-        }),
+        Err(assert_err) => {
+            if let Some(path) = cargo_bin_from_target_dir(name) {
+                if let Err(build_err) = cargo_build_bin(name) {
+                    return Err(CargoBinError::NotFound {
+                        name: name.to_owned(),
+                        env_keys,
+                        fallback: format!(
+                            "assert_cmd fallback failed: {assert_err}; cargo build failed: {build_err}"
+                        ),
+                    });
+                }
+
+                if path.exists() {
+                    return Ok(path);
+                }
+            }
+
+            Err(CargoBinError::NotFound {
+                name: name.to_owned(),
+                env_keys,
+                fallback: format!("assert_cmd fallback failed: {assert_err}"),
+            })
+        }
     }
 }
 
@@ -82,6 +110,48 @@ fn cargo_bin_env_keys(name: &str) -> Vec<String> {
 
 pub fn runfiles_available() -> bool {
     std::env::var_os(RUNFILES_MANIFEST_ONLY_ENV).is_some()
+}
+
+fn cargo_bin_from_target_dir(name: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    // When run via Cargo, binaries live next to the `deps/` directory that
+    // contains the currently running test executable.
+    let deps_dir = exe.parent()?;
+    let profile_dir = deps_dir.parent()?;
+    let suffix = std::env::consts::EXE_SUFFIX;
+
+    Some(profile_dir.join(format!("{name}{suffix}")))
+}
+
+fn cargo_build_bin(name: &str) -> io::Result<()> {
+    static BUILD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let _guard = BUILD_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .expect("cargo build mutex poisoned");
+
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let Some(workspace_root) = manifest_dir.ancestors().nth(2) else {
+        return Err(io::Error::other("failed to derive workspace root"));
+    };
+
+    let mut cmd = Command::new(cargo);
+    cmd.current_dir(workspace_root);
+    cmd.arg("build").arg("--workspace").arg("--bin").arg(name);
+    if !cfg!(debug_assertions) {
+        cmd.arg("--release");
+    }
+    let output = cmd.output()?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let status_code = output.status.code();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(io::Error::other(format!(
+            "cargo build failed (status {status_code:?}): {stderr}"
+        )))
+    }
 }
 
 fn resolve_bin_from_env(key: &str, value: OsString) -> Result<PathBuf, CargoBinError> {

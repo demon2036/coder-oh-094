@@ -1,0 +1,17 @@
+---
+source: tui/src/chatwidget/tests.rs
+expression: popup
+---
+  Agent spawn permissions
+  Config: /tmp/config.toml
+  Active agent: atlas
+
+   Callers                       Targets · atlas · default · *
+   › atlas            default ·  › [x] sisyphus-junior
+                      *            [x] metis
+     sisyphus         default ·    [x] momus
+                      *            [x] oracle
+     sisyphus-junior  override     [x] librarian
+                      ·            [x] explore
+                      explore,     [x] multimodal-looker
+  Tab tab · Toggle space · Allow all a · Use default d · Save s · Cancel esc

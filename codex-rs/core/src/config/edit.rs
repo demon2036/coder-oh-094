@@ -8,6 +8,7 @@ use codex_protocol::config_types::Personality;
 use codex_protocol::config_types::TrustLevel;
 use codex_protocol::openai_models::ReasoningEffort;
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 use tokio::task;
@@ -215,7 +216,7 @@ mod document_helpers {
         table
     }
 
-    fn array_from_iter<I>(iter: I) -> TomlItem
+    pub(super) fn array_from_iter<I>(iter: I) -> TomlItem
     where
         I: Iterator<Item = String>,
     {
@@ -794,6 +795,38 @@ impl ConfigEditsBuilder {
         self.edits.push(ConfigEdit::SetPath {
             segments: vec!["features".to_string(), key.to_string()],
             value: value(enabled),
+        });
+        self
+    }
+
+    /// Replace the entire `[agent_spawn.allow]` table (per-caller allowlist of spawn targets).
+    ///
+    /// When `allow` is empty, the key is removed from the config file.
+    pub fn set_agent_spawn_allow(mut self, allow: &HashMap<String, Vec<String>>) -> Self {
+        if allow.is_empty() {
+            self.edits.push(ConfigEdit::ClearPath {
+                segments: vec!["agent_spawn".to_string(), "allow".to_string()],
+            });
+            return self;
+        }
+
+        let mut callers: Vec<_> = allow.iter().collect();
+        callers.sort_by(|(left, _), (right, _)| left.cmp(right));
+
+        let mut allow_table = TomlTable::new();
+        allow_table.set_implicit(false);
+        for (caller, targets) in callers {
+            let mut targets = targets.clone();
+            targets.sort();
+            allow_table.insert(
+                caller,
+                document_helpers::array_from_iter(targets.into_iter()),
+            );
+        }
+
+        self.edits.push(ConfigEdit::SetPath {
+            segments: vec!["agent_spawn".to_string(), "allow".to_string()],
+            value: TomlItem::Table(allow_table),
         });
         self
     }

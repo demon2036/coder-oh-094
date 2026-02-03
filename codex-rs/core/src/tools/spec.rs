@@ -715,9 +715,8 @@ fn create_background_output_tool() -> ToolSpec {
 
     ToolSpec::Function(ResponsesApiTool {
         name: "background_output".to_string(),
-        description:
-            "Collect the latest output for an agent started in the background (by id)."
-                .to_string(),
+        description: "Collect the latest output for an agent started in the background (by id)."
+            .to_string(),
         strict: false,
         parameters: JsonSchema::Object {
             properties,

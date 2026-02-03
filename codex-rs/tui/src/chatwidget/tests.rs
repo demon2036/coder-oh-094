@@ -8,6 +8,7 @@ use super::*;
 use crate::app_event::AppEvent;
 use crate::app_event::ExitMode;
 use crate::app_event_sender::AppEventSender;
+use crate::bottom_pane::AgentSpawnConfigView;
 use crate::bottom_pane::FeedbackAudience;
 use crate::bottom_pane::LocalImageAttachment;
 use crate::history_cell::UserHistoryCell;
@@ -85,6 +86,7 @@ use insta::assert_snapshot;
 use pretty_assertions::assert_eq;
 #[cfg(target_os = "windows")]
 use serial_test::serial;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use tempfile::NamedTempFile;
@@ -2978,6 +2980,76 @@ async fn experimental_features_popup_snapshot() {
 
     let popup = render_bottom_popup(&chat, 80);
     assert_snapshot!("experimental_features_popup", popup);
+}
+
+#[tokio::test]
+async fn agent_spawn_config_popup_snapshot() {
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(None).await;
+
+    let mut allow: HashMap<String, Vec<String>> = HashMap::new();
+    allow.insert(
+        "sisyphus-junior".to_string(),
+        vec!["explore".to_string(), "librarian".to_string()],
+    );
+
+    let view = AgentSpawnConfigView::new(
+        PathBuf::from("/tmp/config.toml"),
+        "atlas".to_string(),
+        &allow,
+        chat.app_event_tx.clone(),
+    );
+    chat.bottom_pane.show_view(Box::new(view));
+
+    let popup = render_bottom_popup(&chat, 80);
+    assert_snapshot!("agent_spawn_config_popup", popup);
+}
+
+#[tokio::test]
+async fn agent_spawn_config_saves_on_s() {
+    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(None).await;
+
+    let allow: HashMap<String, Vec<String>> = HashMap::new();
+    let view = AgentSpawnConfigView::new(
+        PathBuf::from("/tmp/config.toml"),
+        "atlas".to_string(),
+        &allow,
+        chat.app_event_tx.clone(),
+    );
+    chat.bottom_pane.show_view(Box::new(view));
+
+    // Select "sisyphus-junior" as the caller.
+    for _ in 0..2 {
+        chat.handle_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    }
+
+    // Focus targets.
+    chat.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+    // Toggle off "librarian", leaving only "explore".
+    for _ in 0..4 {
+        chat.handle_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    }
+    chat.handle_key_event(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+
+    assert!(
+        rx.try_recv().is_err(),
+        "expected no updates until saving the popup"
+    );
+
+    chat.handle_key_event(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+
+    let mut updates = None;
+    while let Ok(event) = rx.try_recv() {
+        if let AppEvent::UpdateAgentSpawnAllow { allow } = event {
+            updates = Some(allow);
+            break;
+        }
+    }
+
+    let updates = updates.expect("expected UpdateAgentSpawnAllow event");
+    let mut expected = HashMap::new();
+    expected.insert("sisyphus-junior".to_string(), vec!["explore".to_string()]);
+    assert_eq!(updates, expected);
 }
 
 #[tokio::test]

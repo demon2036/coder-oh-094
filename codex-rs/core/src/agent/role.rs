@@ -24,23 +24,18 @@ const SISYPHUS_JUNIOR_PROMPT: &str =
 // TODO(jif) update when we have something smarter.
 const EXPLORER_MODEL: &str = "gpt-5.2-codex";
 
-/// Enumerated list of all supported agent roles.
-const ALL_ROLES: [AgentRole; 13] = [
-    AgentRole::Default,
-    AgentRole::Sisyphus,
-    AgentRole::Atlas,
-    AgentRole::Prometheus,
+/// Enumerated list of roles that may be spawned via `spawn_agent`.
+///
+/// Primary "main" roles like `atlas` and `sisyphus` are selected by the user
+/// (e.g. via `/agent`) and should not be spawned as sub-agents.
+const SPAWNABLE_ROLES: [AgentRole; 7] = [
+    AgentRole::SisyphusJunior,
     AgentRole::Metis,
     AgentRole::Momus,
     AgentRole::Oracle,
     AgentRole::Librarian,
     AgentRole::Explore,
     AgentRole::MultimodalLooker,
-    AgentRole::SisyphusJunior,
-    AgentRole::Explorer,
-    AgentRole::Worker,
-    // TODO(jif) keep for backwards-compat; not shown by default
-    // AgentRole::Orchestrator,
 ];
 
 /// Hard-coded agent role selection used when spawning sub-agents.
@@ -148,9 +143,17 @@ impl AgentRole {
         )
     }
 
+    pub fn spawnable_roles() -> &'static [AgentRole] {
+        &SPAWNABLE_ROLES
+    }
+
+    pub fn is_spawnable(self) -> bool {
+        Self::spawnable_roles().contains(&self)
+    }
+
     /// Returns the string values used by JSON schema enums.
     pub fn enum_values() -> Vec<String> {
-        ALL_ROLES
+        SPAWNABLE_ROLES
             .iter()
             .filter_map(|role| {
                 let description = role.profile().description;

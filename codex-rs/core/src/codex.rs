@@ -11,6 +11,7 @@ use crate::AuthManager;
 use crate::CodexAuth;
 use crate::SandboxState;
 use crate::agent::AgentControl;
+use crate::agent::AgentRole;
 use crate::agent::AgentStatus;
 use crate::agent::MAX_THREAD_SPAWN_DEPTH;
 use crate::agent::agent_status_from_event;
@@ -269,6 +270,26 @@ fn maybe_push_chat_wire_api_deprecation(
     });
 }
 
+fn maybe_auto_enable_collab_tools(
+    config: &mut Config,
+    agent_role: AgentRole,
+    session_source: &SessionSource,
+) {
+    // Oh-My-style orchestrators (Atlas/Sisyphus/…) assume collab tools like `spawn_agent` exist.
+    // Auto-enable them for these roles unless we're already at the spawn-depth limit.
+    if agent_role != AgentRole::Default
+        && agent_role.allows_collab_tools()
+        && !config.features.enabled(Feature::Collab)
+        && !matches!(
+            session_source,
+            SessionSource::SubAgent(SubAgentSource::ThreadSpawn { depth, .. })
+                if *depth >= MAX_THREAD_SPAWN_DEPTH
+        )
+    {
+        config.features.enable(Feature::Collab);
+    }
+}
+
 impl Codex {
     /// Spawn a new [`Codex`] and initialize the session.
     #[allow(clippy::too_many_arguments)]
@@ -307,6 +328,9 @@ impl Codex {
                     "Invalid agent_role `{raw_agent_role}`. Expected one of: atlas, sisyphus, prometheus, metis, momus, oracle, librarian, explore, multimodal-looker, sisyphus-junior."
                 )));
             };
+
+            maybe_auto_enable_collab_tools(&mut config, agent_role, &session_source);
+
             agent_role
                 .apply_to_config(&mut config)
                 .map_err(CodexErr::Fatal)?;
@@ -4518,6 +4542,49 @@ mod tests {
     struct InstructionsTestCase {
         slug: &'static str,
         expects_apply_patch_instructions: bool,
+    }
+
+    #[test]
+    fn atlas_auto_enables_collab_tools() {
+        let mut config = test_config();
+        assert!(
+            !config.features.enabled(Feature::Collab),
+            "sanity: collab should be disabled by default"
+        );
+
+        maybe_auto_enable_collab_tools(&mut config, AgentRole::Atlas, &SessionSource::Cli);
+        assert!(config.features.enabled(Feature::Collab));
+    }
+
+    #[test]
+    fn auto_enable_collab_respects_spawn_depth_limit() {
+        let mut config = test_config();
+        assert!(
+            !config.features.enabled(Feature::Collab),
+            "sanity: collab should be disabled by default"
+        );
+
+        maybe_auto_enable_collab_tools(
+            &mut config,
+            AgentRole::Atlas,
+            &SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+                parent_thread_id: ThreadId::default(),
+                depth: MAX_THREAD_SPAWN_DEPTH,
+            }),
+        );
+        assert!(!config.features.enabled(Feature::Collab));
+    }
+
+    #[test]
+    fn prometheus_does_not_auto_enable_collab_tools() {
+        let mut config = test_config();
+        assert!(
+            !config.features.enabled(Feature::Collab),
+            "sanity: collab should be disabled by default"
+        );
+
+        maybe_auto_enable_collab_tools(&mut config, AgentRole::Prometheus, &SessionSource::Cli);
+        assert!(!config.features.enabled(Feature::Collab));
     }
 
     fn user_message(text: &str) -> ResponseItem {

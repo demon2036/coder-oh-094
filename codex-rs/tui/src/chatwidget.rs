@@ -139,6 +139,7 @@ use crate::app_event::ExitMode;
 use crate::app_event::WindowsSandboxEnableMode;
 use crate::app_event::WindowsSandboxFallbackReason;
 use crate::app_event_sender::AppEventSender;
+use crate::bottom_pane::AgentSpawnConfigView;
 use crate::bottom_pane::ApprovalRequest;
 use crate::bottom_pane::BottomPane;
 use crate::bottom_pane::BottomPaneParams;
@@ -2880,7 +2881,7 @@ impl ChatWidget {
                 self.app_event_tx.send(AppEvent::OpenAgentRolePicker);
             }
             SlashCommand::AgentConfig => {
-                self.add_agent_config_output();
+                self.open_agent_spawn_config_popup();
             }
             SlashCommand::Approvals => {
                 self.open_approvals_popup();
@@ -3650,67 +3651,19 @@ impl ChatWidget {
         self.request_redraw();
     }
 
-    pub(crate) fn add_agent_config_output(&mut self) {
-        use ratatui::text::Line;
-        use ratatui::text::Span;
-
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        lines.push(vec![Span::from("/agent-config").magenta()].into());
-
+    pub(crate) fn open_agent_spawn_config_popup(&mut self) {
         let config_path = self.config.codex_home.join("config.toml");
-        lines.push(
-            vec![
-                Span::from("Config: ").dim(),
-                Span::from(config_path.display().to_string()),
-            ]
-            .into(),
-        );
-
-        let agent_role = self
+        let active_agent = self
             .agent_role
             .clone()
             .unwrap_or_else(|| "unknown".to_string());
-        lines.push(vec![Span::from("Active agent: ").dim(), Span::from(agent_role)].into());
-
-        lines.push(Line::from(""));
-        lines.push(vec![Span::from("Defaults:").bold()].into());
-        lines.push(Line::from("  atlas/sisyphus/orchestrator -> *"));
-        lines.push(Line::from("  sisyphus-junior -> explore, librarian"));
-        lines.push(Line::from("  others -> (none)"));
-
-        let mut overrides: Vec<(String, Vec<String>)> = self
-            .config
-            .agent_spawn
-            .allow
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        overrides.sort_by(|(left, _), (right, _)| left.cmp(right));
-
-        lines.push(Line::from(""));
-        lines.push(vec![Span::from("Overrides (from config):").bold()].into());
-        if overrides.is_empty() {
-            lines.push(Line::from("  (none)"));
-        } else {
-            for (caller, targets) in overrides {
-                let rendered = if targets.is_empty() {
-                    "(none)".to_string()
-                } else {
-                    targets.join(", ")
-                };
-                lines.push(Line::from(format!("  {caller} -> {rendered}")));
-            }
-        }
-
-        lines.push(Line::from(""));
-        lines.push(vec![Span::from("Example config:").bold()].into());
-        lines.push(Line::from("  [agent_spawn]"));
-        lines.push(Line::from(
-            "  allow = { \"sisyphus-junior\" = [\"explore\", \"librarian\"] }",
-        ));
-        lines.push(Line::from("  # Use [\"*\"] to allow all roles."));
-
-        self.add_to_history(history_cell::PlainHistoryCell::new(lines));
+        let view = AgentSpawnConfigView::new(
+            config_path,
+            active_agent,
+            &self.config.agent_spawn.allow,
+            self.app_event_tx.clone(),
+        );
+        self.bottom_pane.show_view(Box::new(view));
     }
 
     pub(crate) fn add_status_output(&mut self) {
@@ -5224,6 +5177,10 @@ impl ChatWidget {
                     ),
             );
         }
+    }
+
+    pub(crate) fn set_agent_spawn_allow(&mut self, allow: HashMap<String, Vec<String>>) {
+        self.config.agent_spawn.allow = allow;
     }
 
     pub(crate) fn set_full_access_warning_acknowledged(&mut self, acknowledged: bool) {

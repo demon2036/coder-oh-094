@@ -876,14 +876,12 @@ impl App {
         config.model_reasoning_effort = snapshot.reasoning_effort;
         config.cwd = snapshot.cwd;
         if let Err(err) = config.approval_policy.set(snapshot.approval_policy) {
-            self.chat_widget.add_error_message(format!(
-                "Failed to carry forward approval policy: {err}"
-            ));
+            self.chat_widget
+                .add_error_message(format!("Failed to carry forward approval policy: {err}"));
         }
         if let Err(err) = config.sandbox_policy.set(snapshot.sandbox_policy) {
-            self.chat_widget.add_error_message(format!(
-                "Failed to carry forward sandbox policy: {err}"
-            ));
+            self.chat_widget
+                .add_error_message(format!("Failed to carry forward sandbox policy: {err}"));
         }
         config.agent_role = Some(role.clone());
         self.apply_runtime_policy_overrides(&mut config);
@@ -895,9 +893,8 @@ impl App {
         {
             Ok(thread) => thread,
             Err(err) => {
-                self.chat_widget.add_error_message(format!(
-                    "Failed to switch agent role to {role}: {err}"
-                ));
+                self.chat_widget
+                    .add_error_message(format!("Failed to switch agent role to {role}: {err}"));
                 return Ok(());
             }
         };
@@ -2175,6 +2172,21 @@ impl App {
                     tracing::error!(error = %err, "failed to persist feature flags");
                     self.chat_widget.add_error_message(format!(
                         "Failed to update experimental features: {err}"
+                    ));
+                }
+            }
+            AppEvent::UpdateAgentSpawnAllow { allow } => {
+                self.config.agent_spawn.allow = allow.clone();
+                self.chat_widget.set_agent_spawn_allow(allow.clone());
+
+                let builder = ConfigEditsBuilder::new(&self.config.codex_home)
+                    .with_profile(self.active_profile.as_deref())
+                    .set_agent_spawn_allow(&allow);
+
+                if let Err(err) = builder.apply().await {
+                    tracing::error!(error = %err, "failed to persist agent_spawn.allow");
+                    self.chat_widget.add_error_message(format!(
+                        "Failed to update agent spawn permissions: {err}"
                     ));
                 }
             }

@@ -72,8 +72,12 @@ impl ToolHandler for CollabHandler {
             "send_input" => send_input::handle(session, turn, call_id, arguments).await,
             "wait" => wait::handle(session, turn, call_id, arguments).await,
             "close_agent" => close_agent::handle(session, turn, call_id, arguments).await,
-            "background_output" => background_output::handle(session, turn, call_id, arguments).await,
-            "background_cancel" => background_cancel::handle(session, turn, call_id, arguments).await,
+            "background_output" => {
+                background_output::handle(session, turn, call_id, arguments).await
+            }
+            "background_cancel" => {
+                background_cancel::handle(session, turn, call_id, arguments).await
+            }
             other => Err(FunctionCallError::RespondToModel(format!(
                 "unsupported collab tool {other}"
             ))),
@@ -155,7 +159,9 @@ mod spawn {
 
     fn default_spawn_permission(caller_role: AgentRole) -> SpawnPermission {
         match caller_role {
-            AgentRole::Sisyphus | AgentRole::Atlas | AgentRole::Orchestrator => SpawnPermission::All,
+            AgentRole::Sisyphus | AgentRole::Atlas | AgentRole::Orchestrator => {
+                SpawnPermission::All
+            }
             AgentRole::SisyphusJunior => {
                 SpawnPermission::AllowList(vec![AgentRole::Explore, AgentRole::Librarian])
             }
@@ -175,7 +181,9 @@ mod spawn {
                 continue;
             }
 
-            if raw_allowed.iter().any(|raw| raw.trim() == "*" || raw.trim().eq_ignore_ascii_case("all"))
+            if raw_allowed
+                .iter()
+                .any(|raw| raw.trim() == "*" || raw.trim().eq_ignore_ascii_case("all"))
             {
                 return Ok(Some(SpawnPermission::All));
             }
@@ -188,7 +196,9 @@ mod spawn {
                         caller_role.name()
                     )));
                 };
-                allowed.push(role);
+                if role.is_spawnable() {
+                    allowed.push(role);
+                }
             }
             return Ok(Some(if allowed.is_empty() {
                 SpawnPermission::None
@@ -251,9 +261,9 @@ mod spawn {
             if is_final(&status) {
                 return Ok(status);
             }
-            rx.changed()
-                .await
-                .map_err(|_| FunctionCallError::RespondToModel("agent status stream closed".to_string()))?;
+            rx.changed().await.map_err(|_| {
+                FunctionCallError::RespondToModel("agent status stream closed".to_string())
+            })?;
         }
     }
 
@@ -364,22 +374,42 @@ mod spawn {
             .and_then(AgentRole::from_name)
             .unwrap_or(AgentRole::Default);
 
-        let agent_role = args
-            .agent_type
-            .or(args.subagent_type)
-            .unwrap_or_else(|| {
-                if args.category.is_some() {
-                    AgentRole::SisyphusJunior
-                } else {
-                    AgentRole::Default
-                }
-            });
+        let agent_role = args.agent_type.or(args.subagent_type).unwrap_or_else(|| {
+            if args.category.is_some() {
+                AgentRole::SisyphusJunior
+            } else {
+                AgentRole::Default
+            }
+        });
+
+        if agent_role != AgentRole::Default && !agent_role.is_spawnable() {
+            return Err(FunctionCallError::RespondToModel(format!(
+                "Unsupported agent_type. Supported roles: {}.",
+                AgentRole::spawnable_roles()
+                    .iter()
+                    .copied()
+                    .map(AgentRole::name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
 
         let effective_target_role = if agent_role == AgentRole::Default {
             caller_role
         } else {
             agent_role
         };
+        if effective_target_role != AgentRole::Default && !effective_target_role.is_spawnable() {
+            return Err(FunctionCallError::RespondToModel(format!(
+                "Unsupported agent role. Supported roles: {}.",
+                AgentRole::spawnable_roles()
+                    .iter()
+                    .copied()
+                    .map(AgentRole::name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
         let permission = spawn_permission(turn.client.config().as_ref(), caller_role)?;
         if !permission.allows(effective_target_role) {
             return Err(FunctionCallError::RespondToModel(format!(
@@ -465,7 +495,11 @@ mod spawn {
         let new_thread_id = result?;
 
         let status = if run_in_background {
-            session.services.agent_control.get_status(new_thread_id).await
+            session
+                .services
+                .agent_control
+                .get_status(new_thread_id)
+                .await
         } else {
             wait_for_final_status(session.as_ref(), new_thread_id).await?
         };
@@ -482,7 +516,9 @@ mod spawn {
             status,
             output,
         })
-        .map_err(|err| FunctionCallError::Fatal(format!("failed to serialize spawn_agent result: {err}")))?;
+        .map_err(|err| {
+            FunctionCallError::Fatal(format!("failed to serialize spawn_agent result: {err}"))
+        })?;
 
         Ok(ToolOutput::Function {
             content,
@@ -926,7 +962,11 @@ mod background_output {
     ) -> Result<ToolOutput, FunctionCallError> {
         let args: BackgroundOutputArgs = parse_arguments(&arguments)?;
         let receiver_thread_id = agent_id(&args.task_id)?;
-        let status = session.services.agent_control.get_status(receiver_thread_id).await;
+        let status = session
+            .services
+            .agent_control
+            .get_status(receiver_thread_id)
+            .await;
         let output = match &status {
             AgentStatus::Completed(message) => message.clone(),
             _ => None,
@@ -988,20 +1028,27 @@ mod background_cancel {
         let mut closed = 0usize;
         let mut agent_ids = Vec::new();
         for thread_id in spawned {
-            let result = session.services.agent_control.shutdown_agent(thread_id).await;
+            let result = session
+                .services
+                .agent_control
+                .shutdown_agent(thread_id)
+                .await;
             if result.is_ok() {
                 closed += 1;
                 agent_ids.push(thread_id.to_string());
             }
         }
 
-        let content =
-            serde_json::to_string(&BackgroundCancelResult { requested, closed, agent_ids })
-                .map_err(|err| {
-                    FunctionCallError::Fatal(format!(
-                        "failed to serialize background_cancel result: {err}"
-                    ))
-                })?;
+        let content = serde_json::to_string(&BackgroundCancelResult {
+            requested,
+            closed,
+            agent_ids,
+        })
+        .map_err(|err| {
+            FunctionCallError::Fatal(format!(
+                "failed to serialize background_cancel result: {err}"
+            ))
+        })?;
 
         Ok(ToolOutput::Function {
             content,
@@ -1196,13 +1243,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spawn_agent_rejects_hidden_agent_types() {
+        let (session, turn) = make_session_and_context().await;
+        let invocation = invocation(
+            Arc::new(session),
+            Arc::new(turn),
+            "spawn_agent",
+            function_payload(json!({"message": "hello", "agent_type": "worker"})),
+        );
+        let Err(err) = CollabHandler.handle(invocation).await else {
+            panic!("unsupported role should be rejected");
+        };
+        let FunctionCallError::RespondToModel(msg) = err else {
+            panic!("expected respond-to-model error");
+        };
+        assert!(msg.starts_with("Unsupported agent_type."));
+        assert!(!msg.contains("worker"));
+        assert!(!msg.contains("explorer"));
+    }
+
+    #[tokio::test]
     async fn spawn_agent_errors_when_manager_dropped() {
         let (session, turn) = make_session_and_context().await;
         let invocation = invocation(
             Arc::new(session),
             Arc::new(turn),
             "spawn_agent",
-            function_payload(json!({"message": "hello"})),
+            function_payload(json!({"message": "hello", "agent_type": "explore"})),
         );
         let Err(err) = CollabHandler.handle(invocation).await else {
             panic!("spawn should fail without a manager");
@@ -1240,7 +1307,7 @@ mod tests {
             Arc::new(session),
             Arc::new(turn),
             "spawn_agent",
-            function_payload(json!({"message": "hello"})),
+            function_payload(json!({"message": "hello", "agent_type": "explore"})),
         );
         let Err(err) = CollabHandler.handle(invocation).await else {
             panic!("spawn should fail when depth limit exceeded");

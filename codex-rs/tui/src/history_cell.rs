@@ -1163,7 +1163,10 @@ impl HistoryCell for SessionHeaderHistoryCell {
                 agent_label = "agent:",
                 label_width = label_width
             );
-            vec![Span::from(format!("{agent_label} ")).dim(), Span::from(role.to_string())]
+            vec![
+                Span::from(format!("{agent_label} ")).dim(),
+                Span::from(role.to_string()),
+            ]
         });
 
         let dir_label = format!("{DIR_LABEL:<label_width$}");
