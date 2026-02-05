@@ -427,13 +427,18 @@ impl ThreadManagerState {
 
     pub(crate) async fn spawn_thread_with_source(
         &self,
-        config: Config,
+        mut config: Config,
         initial_history: InitialHistory,
         auth_manager: Arc<AuthManager>,
         agent_control: AgentControl,
         session_source: SessionSource,
         dynamic_tools: Vec<codex_protocol::dynamic_tools::DynamicToolSpec>,
     ) -> CodexResult<NewThread> {
+        if !config.plugins.is_empty()
+            && let Some(agent_role) = config.agent_role.clone()
+        {
+            crate::config::apply_plugin_agent_role(&mut config, &agent_role)?;
+        }
         self.file_watcher.register_config(&config);
         let CodexSpawnOk {
             codex, thread_id, ..

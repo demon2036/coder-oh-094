@@ -38,9 +38,11 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use std::time::Duration;
 
+mod agent_spawn_config_view;
 mod app_link_view;
 mod approval_overlay;
 mod request_user_input;
+pub(crate) use agent_spawn_config_view::AgentSpawnConfigView;
 pub(crate) use app_link_view::AppLinkView;
 pub(crate) use approval_overlay::ApprovalOverlay;
 pub(crate) use approval_overlay::ApprovalRequest;

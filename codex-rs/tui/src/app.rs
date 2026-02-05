@@ -158,6 +158,10 @@ fn session_summary(
     })
 }
 
+fn normalize_role_id(raw: &str) -> String {
+    raw.trim().to_ascii_lowercase().replace('_', "-")
+}
+
 fn errors_for_cwd(cwd: &Path, response: &ListSkillsResponseEvent) -> Vec<SkillErrorInfo> {
     response
         .skills
@@ -768,6 +772,11 @@ impl App {
     }
 
     fn open_agent_picker(&mut self) {
+        if !self.config.plugins.ui().tab_picker_roles.is_empty() {
+            self.open_agent_role_picker();
+            return;
+        }
+
         if self.thread_event_channels.is_empty() {
             self.chat_widget
                 .add_info_message("No agents available yet.".to_string(), None);
@@ -807,6 +816,147 @@ impl App {
             initial_selected_idx,
             ..Default::default()
         });
+    }
+
+    fn open_agent_role_picker(&mut self) {
+        if self.thread_event_channels.is_empty() {
+            self.chat_widget
+                .add_info_message("No agents available yet.".to_string(), None);
+            return;
+        }
+
+        let current_role = self
+            .config
+            .agent_role
+            .as_deref()
+            .map(normalize_role_id)
+            .or_else(|| {
+                self.config
+                    .plugins
+                    .default_agent_role()
+                    .map(normalize_role_id)
+            })
+            .unwrap_or_else(|| "default".to_string());
+
+        let mut initial_selected_idx = None;
+        let mut items = Vec::new();
+        for role_id in &self.config.plugins.ui().tab_picker_roles {
+            let Some(role) = self.config.plugins.role(role_id) else {
+                continue;
+            };
+            let is_current = role.id == current_role;
+            if is_current {
+                initial_selected_idx = Some(items.len());
+            }
+
+            let role_name = role.id.clone();
+            items.push(SelectionItem {
+                name: role.label.clone(),
+                description: role.description.clone(),
+                is_current,
+                actions: vec![Box::new(move |tx| {
+                    tx.send(AppEvent::SelectAgentRole(role_name.clone()));
+                })],
+                dismiss_on_select: true,
+                search_value: Some(role.id.clone()),
+                ..Default::default()
+            });
+        }
+
+        if items.is_empty() {
+            self.chat_widget.add_info_message(
+                "No agent roles available.".to_string(),
+                Some("The active plugin did not define tab_picker_roles.".to_string()),
+            );
+            return;
+        }
+
+        self.chat_widget.show_selection_view(SelectionViewParams {
+            title: Some("Agents".to_string()),
+            subtitle: Some("Select an agent role/persona".to_string()),
+            footer_hint: Some(standard_popup_hint_line()),
+            items,
+            initial_selected_idx,
+            is_searchable: true,
+            search_placeholder: Some("Search roles…".to_string()),
+            ..Default::default()
+        });
+    }
+
+    async fn select_agent_role(&mut self, tui: &mut tui::Tui, role: String) -> Result<()> {
+        let role = normalize_role_id(&role);
+        if role.is_empty() {
+            return Ok(());
+        }
+
+        let (role_id, role_model, role_reasoning_effort) = match self.config.plugins.role(&role) {
+            Some(role_def) => (
+                role_def.id.clone(),
+                role_def.model.clone(),
+                role_def.reasoning_effort,
+            ),
+            None => {
+                self.chat_widget
+                    .add_error_message(format!("Unknown agent role: {role}"));
+                return Ok(());
+            }
+        };
+
+        let current_role = self
+            .config
+            .agent_role
+            .as_deref()
+            .map(normalize_role_id)
+            .unwrap_or_default();
+        if current_role == role_id {
+            return Ok(());
+        }
+
+        let Some(path) = self.chat_widget.rollout_path() else {
+            self.chat_widget.add_error_message(
+                "Current session is not ready to switch agent roles yet.".to_string(),
+            );
+            return Ok(());
+        };
+
+        let mut config = self.config.clone();
+        config.agent_role = Some(role_id.clone());
+        self.apply_runtime_policy_overrides(&mut config);
+
+        match self
+            .server
+            .fork_thread(usize::MAX, config.clone(), path.clone())
+            .await
+        {
+            Ok(forked) => {
+                self.shutdown_current_thread().await;
+                self.config = config;
+                let init =
+                    self.chatwidget_init_for_forked_or_resumed_thread(tui, self.config.clone());
+                self.chat_widget =
+                    ChatWidget::new_from_existing(init, forked.thread, forked.session_configured);
+                let model_display = role_model.unwrap_or_else(|| "inherited".to_string());
+                let reasoning_display = role_reasoning_effort
+                    .map(|effort| effort.to_string())
+                    .unwrap_or_else(|| "inherited".to_string());
+                self.chat_widget.add_info_message(
+                    format!("Switched agent role to {role_id}."),
+                    Some(format!(
+                        "Model: {model_display} • reasoning: {reasoning_display}"
+                    )),
+                );
+                self.reset_thread_event_state();
+                tui.frame_requester().schedule_frame();
+            }
+            Err(err) => {
+                let path_display = path.display();
+                self.chat_widget.add_error_message(format!(
+                    "Failed to switch agent role to {role_id} (from {path_display}): {err}"
+                ));
+            }
+        }
+
+        Ok(())
     }
 
     async fn select_agent_thread(&mut self, tui: &mut tui::Tui, thread_id: ThreadId) -> Result<()> {
@@ -2031,6 +2181,40 @@ impl App {
                     ));
                 }
             }
+            AppEvent::UpdateAgentSpawnAllow { allow } => {
+                self.config.agent_spawn.allow = allow.clone();
+                self.chat_widget.set_agent_spawn_allow(allow.clone());
+
+                let profile = self.active_profile.as_deref();
+                match ConfigEditsBuilder::new(&self.config.codex_home)
+                    .with_profile(profile)
+                    .set_agent_spawn_allow(&allow)
+                    .apply()
+                    .await
+                {
+                    Ok(()) => {
+                        let mut message = "Saved agent spawn permissions".to_string();
+                        if let Some(profile) = profile {
+                            message.push_str(" for ");
+                            message.push_str(profile);
+                            message.push_str(" profile");
+                        }
+                        self.chat_widget.add_info_message(message, None);
+                    }
+                    Err(err) => {
+                        tracing::error!(error = %err, "failed to persist agent spawn allowlist");
+                        if let Some(profile) = profile {
+                            self.chat_widget.add_error_message(format!(
+                                "Failed to save agent spawn permissions for profile `{profile}`: {err}"
+                            ));
+                        } else {
+                            self.chat_widget.add_error_message(format!(
+                                "Failed to save agent spawn permissions: {err}"
+                            ));
+                        }
+                    }
+                }
+            }
             AppEvent::SkipNextWorldWritableScan => {
                 self.windows_sandbox.skip_world_writable_scan_once = true;
             }
@@ -2115,6 +2299,9 @@ impl App {
             }
             AppEvent::SelectAgentThread(thread_id) => {
                 self.select_agent_thread(tui, thread_id).await?;
+            }
+            AppEvent::SelectAgentRole(role) => {
+                self.select_agent_role(tui, role).await?;
             }
             AppEvent::OpenSkillsList => {
                 self.chat_widget.open_skills_list();

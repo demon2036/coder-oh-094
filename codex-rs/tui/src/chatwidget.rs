@@ -139,6 +139,7 @@ use crate::app_event::ExitMode;
 use crate::app_event::WindowsSandboxEnableMode;
 use crate::app_event::WindowsSandboxFallbackReason;
 use crate::app_event_sender::AppEventSender;
+use crate::bottom_pane::AgentSpawnConfigView;
 use crate::bottom_pane::ApprovalRequest;
 use crate::bottom_pane::BottomPane;
 use crate::bottom_pane::BottomPaneParams;
@@ -897,6 +898,38 @@ impl ChatWidget {
             instructions,
             url,
             is_installed,
+        );
+        self.bottom_pane.show_view(Box::new(view));
+        self.request_redraw();
+    }
+
+    pub(crate) fn open_agent_spawn_config(&mut self) {
+        if self.config.plugins.ui().agent_config_callers.is_empty()
+            || self.config.plugins.ui().agent_config_targets.is_empty()
+        {
+            self.add_info_message(
+                "Agent spawn config is unavailable.".to_string(),
+                Some("Enable a plugin that defines agent_config_callers/targets.".to_string()),
+            );
+            return;
+        }
+
+        let config_path = self
+            .config
+            .codex_home
+            .join(codex_core::config::CONFIG_TOML_FILE);
+        let active_agent = self
+            .config
+            .agent_role
+            .clone()
+            .or_else(|| self.config.plugins.default_agent_role().map(str::to_string))
+            .unwrap_or_else(|| "default".to_string());
+        let view = AgentSpawnConfigView::new(
+            config_path,
+            active_agent,
+            &self.config.agent_spawn.allow,
+            &self.config.plugins,
+            self.app_event_tx.clone(),
         );
         self.bottom_pane.show_view(Box::new(view));
         self.request_redraw();
@@ -2704,6 +2737,18 @@ impl ChatWidget {
 
         match key_event {
             KeyEvent {
+                code: KeyCode::Tab,
+                modifiers: KeyModifiers::NONE,
+                kind: KeyEventKind::Press,
+                ..
+            } if !self.config.plugins.ui().tab_picker_roles.is_empty()
+                && !self.bottom_pane.is_task_running()
+                && self.bottom_pane.no_modal_or_popup_active()
+                && self.bottom_pane.composer_is_empty() =>
+            {
+                self.app_event_tx.send(AppEvent::OpenAgentPicker);
+            }
+            KeyEvent {
                 code: KeyCode::BackTab,
                 kind: KeyEventKind::Press,
                 ..
@@ -2919,6 +2964,9 @@ impl ChatWidget {
             }
             SlashCommand::Agent => {
                 self.app_event_tx.send(AppEvent::OpenAgentPicker);
+            }
+            SlashCommand::AgentConfig => {
+                self.open_agent_spawn_config();
             }
             SlashCommand::Approvals => {
                 self.open_approvals_popup();
@@ -5286,6 +5334,10 @@ impl ChatWidget {
                     ),
             );
         }
+    }
+
+    pub(crate) fn set_agent_spawn_allow(&mut self, allow: HashMap<String, Vec<String>>) {
+        self.config.agent_spawn.allow = allow;
     }
 
     pub(crate) fn set_full_access_warning_acknowledged(&mut self, acknowledged: bool) {

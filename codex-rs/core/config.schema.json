@@ -6,6 +6,24 @@
       "description": "A path that is guaranteed to be absolute and normalized (though it is not guaranteed to be canonicalized or exist on the filesystem).\n\nIMPORTANT: When deserializing an `AbsolutePathBuf`, a base path must be set using [AbsolutePathBufGuard::new]. If no base path is set, the deserialization will fail unless the path being deserialized is already absolute.",
       "type": "string"
     },
+    "AgentSpawnConfig": {
+      "additionalProperties": false,
+      "description": "Configuration for which agent roles are allowed to spawn other agent roles.\n\nThis is intended to support Oh-My-OpenCode-style systems where some executor agents are allowed to spawn *read-only* research agents without granting full orchestration.",
+      "properties": {
+        "allow": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "description": "A per-caller allowlist of spawn targets, keyed by agent role id.\n\nExample: ```toml [agent_spawn] allow = { \"atlas\" = [\"*\"], \"sisyphus-junior\" = [\"explore\", \"librarian\"] } ```",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
     "AgentsToml": {
       "additionalProperties": false,
       "properties": {
@@ -714,6 +732,21 @@
       ],
       "type": "string"
     },
+    "PluginsToml": {
+      "additionalProperties": false,
+      "description": "Settings that control which plugins are enabled.",
+      "properties": {
+        "enabled": {
+          "default": [],
+          "description": "Enabled plugin ids. Plugins are discovered under `plugins/<id>/plugin.toml`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "ProjectConfig": {
       "additionalProperties": false,
       "properties": {
@@ -1102,6 +1135,18 @@
   },
   "description": "Base config deserialized from ~/.codex/config.toml.",
   "properties": {
+    "agent_role": {
+      "description": "Optional agent role/persona identifier for the session (for example: \"atlas\").",
+      "type": "string"
+    },
+    "agent_spawn": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/AgentSpawnConfig"
+        }
+      ],
+      "description": "Agent-to-agent spawn policy overrides."
+    },
     "agents": {
       "allOf": [
         {
@@ -1446,6 +1491,14 @@
         }
       ],
       "description": "Optionally specify a personality for the model"
+    },
+    "plugins": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/PluginsToml"
+        }
+      ],
+      "description": "Enabled plugins that can extend agent behavior (roles, prompts, etc.)."
     },
     "profile": {
       "description": "Profile to use from the `profiles` map.",

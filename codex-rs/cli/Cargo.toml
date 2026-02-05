@@ -8,6 +8,10 @@ license.workspace = true
 name = "codex"
 path = "src/main.rs"
 
+[[bin]]
+name = "coder"
+path = "src/bin/coder.rs"
+
 [lib]
 name = "codex_cli"
 path = "src/lib.rs"

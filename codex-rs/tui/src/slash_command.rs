@@ -29,6 +29,7 @@ pub enum SlashCommand {
     Plan,
     Collab,
     Agent,
+    AgentConfig,
     // Undo,
     Diff,
     Mention,
@@ -71,6 +72,7 @@ impl SlashCommand {
             SlashCommand::Plan => "switch to Plan mode",
             SlashCommand::Collab => "change collaboration mode (experimental)",
             SlashCommand::Agent => "switch the active agent thread",
+            SlashCommand::AgentConfig => "configure agent spawn permissions",
             SlashCommand::Approvals => "choose what Codex can do without approval",
             SlashCommand::Permissions => "choose what Codex is allowed to do",
             SlashCommand::ElevateSandbox => "set up elevated agent sandbox",
@@ -131,6 +133,7 @@ impl SlashCommand {
             SlashCommand::TestApproval => true,
             SlashCommand::Collab => true,
             SlashCommand::Agent => true,
+            SlashCommand::AgentConfig => true,
         }
     }
 

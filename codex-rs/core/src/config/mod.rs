@@ -98,6 +98,34 @@ pub(crate) const DEFAULT_AGENT_MAX_THREADS: Option<usize> = Some(6);
 
 pub const CONFIG_TOML_FILE: &str = "config.toml";
 
+/// Settings that control which plugins are enabled.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct PluginsToml {
+    /// Enabled plugin ids. Plugins are discovered under `plugins/<id>/plugin.toml`.
+    #[serde(default)]
+    pub enabled: Vec<String>,
+}
+
+/// Configuration for which agent roles are allowed to spawn other agent roles.
+///
+/// This is intended to support Oh-My-OpenCode-style systems where some executor
+/// agents are allowed to spawn *read-only* research agents without granting
+/// full orchestration.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct AgentSpawnConfig {
+    /// A per-caller allowlist of spawn targets, keyed by agent role id.
+    ///
+    /// Example:
+    /// ```toml
+    /// [agent_spawn]
+    /// allow = { "atlas" = ["*"], "sisyphus-junior" = ["explore", "librarian"] }
+    /// ```
+    #[serde(default)]
+    pub allow: HashMap<String, Vec<String>>,
+}
+
 #[cfg(test)]
 pub(crate) fn test_config() -> Config {
     let codex_home = tempdir().expect("create temp dir");
@@ -174,6 +202,15 @@ pub struct Config {
 
     /// Developer instructions override injected as a separate message.
     pub developer_instructions: Option<String>,
+
+    /// Optional agent role/persona identifier for the session (for example: "atlas").
+    pub agent_role: Option<String>,
+
+    /// Agent-to-agent spawn policy overrides.
+    pub agent_spawn: AgentSpawnConfig,
+
+    /// Loaded plugin definitions for this session.
+    pub plugins: crate::plugins::PluginRegistry,
 
     /// Compact prompt override.
     pub compact_prompt: Option<String>,
@@ -832,6 +869,15 @@ pub struct ConfigToml {
     /// Developer instructions inserted as a `developer` role message.
     #[serde(default)]
     pub developer_instructions: Option<String>,
+
+    /// Enabled plugins that can extend agent behavior (roles, prompts, etc.).
+    pub plugins: Option<PluginsToml>,
+
+    /// Optional agent role/persona identifier for the session (for example: "atlas").
+    pub agent_role: Option<String>,
+
+    /// Agent-to-agent spawn policy overrides.
+    pub agent_spawn: Option<AgentSpawnConfig>,
 
     /// Optional path to a file containing model instructions that will override
     /// the built-in instructions for the selected model. Users are STRONGLY
@@ -1577,6 +1623,23 @@ impl Config {
                 p
             });
 
+        let enabled_plugins = cfg
+            .plugins
+            .clone()
+            .unwrap_or_default()
+            .enabled
+            .into_iter()
+            .filter(|id| !id.trim().is_empty())
+            .collect::<Vec<_>>();
+        let plugins =
+            crate::plugins::PluginRegistry::load(&enabled_plugins, &resolved_cwd, &codex_home)
+                .map_err(|err| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("failed to load plugins: {err}"),
+                    )
+                })?;
+
         // Ensure that every field of ConfigRequirements is applied to the final
         // Config.
         let ConfigRequirements {
@@ -1597,7 +1660,7 @@ impl Config {
         let mcp_servers = constrain_mcp_servers(cfg.mcp_servers.clone(), mcp_servers.as_ref())
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{e}")))?;
 
-        let config = Self {
+        let mut config = Self {
             model,
             review_model,
             model_context_window: cfg.model_context_window,
@@ -1616,6 +1679,9 @@ impl Config {
             base_instructions,
             personality,
             developer_instructions,
+            agent_role: cfg.agent_role,
+            agent_spawn: cfg.agent_spawn.unwrap_or_default(),
+            plugins,
             compact_prompt,
             // The config.toml omits "_mode" because it's a config file. However, "_mode"
             // is important in code to differentiate the mode from the store implementation.
@@ -1729,6 +1795,14 @@ impl Config {
                 }
             },
         };
+
+        if !config.plugins.is_empty() {
+            if config.agent_role.is_none() {
+                config.agent_role = config.plugins.default_agent_role().map(str::to_string);
+            }
+            // Plugins like OhLike rely on sub-agent tooling by default.
+            config.features.enable(Feature::Collab);
+        }
         Ok(config)
     }
 
@@ -1793,6 +1867,64 @@ impl Config {
             self.features.disable(Feature::WindowsSandboxElevated);
         }
     }
+}
+
+pub(crate) fn apply_plugin_agent_role(
+    config: &mut Config,
+    requested_role: &str,
+) -> std::io::Result<()> {
+    let Some(role) = config.plugins.role(requested_role) else {
+        let available = config
+            .plugins
+            .roles()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("unknown agent_role `{requested_role}` (available: {available})"),
+        ));
+    };
+
+    config.agent_role = Some(role.id.clone());
+
+    let role_prompt = config.plugins.read_role_prompt(&role.id).map_err(|err| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("failed to load role prompt `{}`: {err}", role.id),
+        )
+    })?;
+
+    config.developer_instructions = Some(match config.developer_instructions.take() {
+        None => role_prompt,
+        Some(existing) if existing.trim().is_empty() => role_prompt,
+        Some(existing) => format!("{role_prompt}\n\n{existing}"),
+    });
+
+    if let Some(model) = role.model.clone() {
+        config.model = Some(model);
+    }
+    if let Some(reasoning_effort) = role.reasoning_effort {
+        config.model_reasoning_effort = Some(reasoning_effort);
+    }
+
+    if !role.allows_collab_tools {
+        config.features.disable(Feature::Collab);
+    }
+
+    if role.read_only {
+        config
+            .sandbox_policy
+            .set(SandboxPolicy::new_read_only_policy())
+            .map_err(|err| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("sandbox_policy is invalid: {err}"),
+                )
+            })?;
+    }
+
+    Ok(())
 }
 
 pub(crate) fn uses_deprecated_instructions_file(config_layer_stack: &ConfigLayerStack) -> bool {
@@ -3874,6 +4006,9 @@ model_verbosity = "high"
                 chatgpt_base_url: "https://chatgpt.com/backend-api/".to_string(),
                 base_instructions: None,
                 developer_instructions: None,
+                agent_role: None,
+                agent_spawn: AgentSpawnConfig::default(),
+                plugins: Default::default(),
                 compact_prompt: None,
                 forced_chatgpt_workspace_id: None,
                 forced_login_method: None,
@@ -3960,6 +4095,9 @@ model_verbosity = "high"
             chatgpt_base_url: "https://chatgpt.com/backend-api/".to_string(),
             base_instructions: None,
             developer_instructions: None,
+            agent_role: None,
+            agent_spawn: AgentSpawnConfig::default(),
+            plugins: Default::default(),
             compact_prompt: None,
             forced_chatgpt_workspace_id: None,
             forced_login_method: None,
@@ -4061,6 +4199,9 @@ model_verbosity = "high"
             chatgpt_base_url: "https://chatgpt.com/backend-api/".to_string(),
             base_instructions: None,
             developer_instructions: None,
+            agent_role: None,
+            agent_spawn: AgentSpawnConfig::default(),
+            plugins: Default::default(),
             compact_prompt: None,
             forced_chatgpt_workspace_id: None,
             forced_login_method: None,
@@ -4148,6 +4289,9 @@ model_verbosity = "high"
             chatgpt_base_url: "https://chatgpt.com/backend-api/".to_string(),
             base_instructions: None,
             developer_instructions: None,
+            agent_role: None,
+            agent_spawn: AgentSpawnConfig::default(),
+            plugins: Default::default(),
             compact_prompt: None,
             forced_chatgpt_workspace_id: None,
             forced_login_method: None,

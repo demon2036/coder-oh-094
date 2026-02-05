@@ -33,12 +33,15 @@ pub(crate) struct ToolsConfig {
     pub collaboration_modes_tools: bool,
     pub request_rule_enabled: bool,
     pub experimental_supported_tools: Vec<String>,
+    pub plugin_spawnable_roles: Vec<String>,
+    pub plugin_categories: Vec<String>,
 }
 
 pub(crate) struct ToolsConfigParams<'a> {
     pub(crate) model_info: &'a ModelInfo,
     pub(crate) features: &'a Features,
     pub(crate) web_search_mode: Option<WebSearchMode>,
+    pub(crate) plugins: Option<&'a crate::plugins::PluginRegistry>,
 }
 
 impl ToolsConfig {
@@ -47,6 +50,7 @@ impl ToolsConfig {
             model_info,
             features,
             web_search_mode,
+            plugins,
         } = params;
         let include_apply_patch_tool = features.enabled(Feature::ApplyPatchFreeform);
         let include_collab_tools = features.enabled(Feature::Collab);
@@ -86,6 +90,17 @@ impl ToolsConfig {
             collaboration_modes_tools: include_collaboration_modes_tools,
             request_rule_enabled,
             experimental_supported_tools: model_info.experimental_supported_tools.clone(),
+            plugin_spawnable_roles: plugins
+                .map(|registry| {
+                    registry
+                        .spawnable_roles()
+                        .map(|role| role.id.clone())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            plugin_categories: plugins
+                .map(|registry| registry.categories().map(|cat| cat.id.clone()).collect())
+                .unwrap_or_default(),
         }
     }
 }
@@ -446,7 +461,7 @@ fn create_view_image_tool() -> ToolSpec {
     })
 }
 
-fn create_spawn_agent_tool() -> ToolSpec {
+fn create_spawn_agent_tool(config: &ToolsConfig) -> ToolSpec {
     let mut properties = BTreeMap::new();
     properties.insert(
         "message".to_string(),
@@ -457,13 +472,50 @@ fn create_spawn_agent_tool() -> ToolSpec {
             ),
         },
     );
+
+    let role_hint = if config.plugin_spawnable_roles.is_empty() {
+        format!(
+            "Optional agent type ({}). Use an explicit type when delegating.",
+            AgentRole::enum_values().join(", ")
+        )
+    } else {
+        format!(
+            "Optional agent role ({}). Use an explicit role when delegating.",
+            config.plugin_spawnable_roles.join(", ")
+        )
+    };
     properties.insert(
         "agent_type".to_string(),
         JsonSchema::String {
-            description: Some(format!(
-                "Optional agent type ({}). Use an explicit type when delegating.",
-                AgentRole::enum_values().join(", ")
-            )),
+            description: Some(role_hint),
+        },
+    );
+    properties.insert(
+        "agent_role".to_string(),
+        JsonSchema::String {
+            description: Some(
+                "Optional plugin-defined agent role id. Preferred over agent_type when plugins are enabled."
+                    .to_string(),
+            ),
+        },
+    );
+    properties.insert(
+        "subagent_type".to_string(),
+        JsonSchema::String {
+            description: Some("Alias for agent_role (Oh-My-style prompts).".to_string()),
+        },
+    );
+    properties.insert(
+        "category".to_string(),
+        JsonSchema::String {
+            description: Some(if config.plugin_categories.is_empty() {
+                "Optional plugin-defined category id.".to_string()
+            } else {
+                format!(
+                    "Optional plugin-defined category id ({}).",
+                    config.plugin_categories.join(", ")
+                )
+            }),
         },
     );
 
@@ -1376,7 +1428,7 @@ pub(crate) fn build_specs(
 
     if config.collab_tools {
         let collab_handler = Arc::new(CollabHandler);
-        builder.push_spec(create_spawn_agent_tool());
+        builder.push_spec(create_spawn_agent_tool(config));
         builder.push_spec(create_send_input_tool());
         builder.push_spec(create_wait_tool());
         builder.push_spec(create_close_agent_tool());
@@ -1570,6 +1622,7 @@ mod tests {
             model_info: &model_info,
             features: &features,
             web_search_mode: Some(WebSearchMode::Live),
+            plugins: None,
         });
         let (tools, _) = build_specs(&config, None, &[]).build();
 
@@ -1634,6 +1687,7 @@ mod tests {
             model_info: &model_info,
             features: &features,
             web_search_mode: Some(WebSearchMode::Cached),
+            plugins: None,
         });
         let (tools, _) = build_specs(&tools_config, None, &[]).build();
         assert_contains_tool_names(
@@ -1652,6 +1706,7 @@ mod tests {
             model_info: &model_info,
             features: &features,
             web_search_mode: Some(WebSearchMode::Cached),
+            plugins: None,
         });
         let (tools, _) = build_specs(&tools_config, None, &[]).build();
         assert!(
@@ -1664,6 +1719,7 @@ mod tests {
             model_info: &model_info,
             features: &features,
             web_search_mode: Some(WebSearchMode::Cached),
+            plugins: None,
         });
         let (tools, _) = build_specs(&tools_config, None, &[]).build();
         assert_contains_tool_names(&tools, &["request_user_input"]);
@@ -1681,6 +1737,7 @@ mod tests {
             model_info: &model_info,
             features,
             web_search_mode,
+            plugins: None,
         });
         let (tools, _) = build_specs(&tools_config, Some(HashMap::new()), &[]).build();
         let tool_names = tools.iter().map(|t| t.spec.name()).collect::<Vec<_>>();
@@ -1713,6 +1770,7 @@ mod tests {
             model_info: &model_info,
             features: &features,
             web_search_mode: Some(WebSearchMode::Cached),
+            plugins: None,
         });
         let (tools, _) = build_specs(&tools_config, None, &[]).build();
 
@@ -1735,6 +1793,7 @@ mod tests {
             model_info: &model_info,
             features: &features,
             web_search_mode: Some(WebSearchMode::Live),
+            plugins: None,
         });
         let (tools, _) = build_specs(&tools_config, None, &[]).build();
 
@@ -1981,6 +2040,7 @@ mod tests {
             model_info: &model_info,
             features: &features,
             web_search_mode: Some(WebSearchMode::Live),
+            plugins: None,
         });
         let (tools, _) = build_specs(&tools_config, Some(HashMap::new()), &[]).build();
 
@@ -2003,6 +2063,7 @@ mod tests {
             model_info: &model_info,
             features: &features,
             web_search_mode: Some(WebSearchMode::Cached),
+            plugins: None,
         });
         let (tools, _) = build_specs(&tools_config, None, &[]).build();
 
@@ -2022,6 +2083,7 @@ mod tests {
             model_info: &model_info,
             features: &features,
             web_search_mode: Some(WebSearchMode::Cached),
+            plugins: None,
         });
         let (tools, _) = build_specs(&tools_config, None, &[]).build();
 
@@ -2053,6 +2115,7 @@ mod tests {
             model_info: &model_info,
             features: &features,
             web_search_mode: Some(WebSearchMode::Live),
+            plugins: None,
         });
         let (tools, _) = build_specs(
             &tools_config,
@@ -2138,6 +2201,7 @@ mod tests {
             model_info: &model_info,
             features: &features,
             web_search_mode: Some(WebSearchMode::Cached),
+            plugins: None,
         });
 
         // Intentionally construct a map with keys that would sort alphabetically.
@@ -2182,6 +2246,7 @@ mod tests {
             model_info: &model_info,
             features: &features,
             web_search_mode: Some(WebSearchMode::Cached),
+            plugins: None,
         });
 
         let (tools, _) = build_specs(
@@ -2234,6 +2299,7 @@ mod tests {
             model_info: &model_info,
             features: &features,
             web_search_mode: Some(WebSearchMode::Cached),
+            plugins: None,
         });
 
         let (tools, _) = build_specs(
@@ -2283,6 +2349,7 @@ mod tests {
             model_info: &model_info,
             features: &features,
             web_search_mode: Some(WebSearchMode::Cached),
+            plugins: None,
         });
 
         let (tools, _) = build_specs(
@@ -2334,6 +2401,7 @@ mod tests {
             model_info: &model_info,
             features: &features,
             web_search_mode: Some(WebSearchMode::Cached),
+            plugins: None,
         });
 
         let (tools, _) = build_specs(
@@ -2443,6 +2511,7 @@ Examples of valid command strings:
             model_info: &model_info,
             features: &features,
             web_search_mode: Some(WebSearchMode::Cached),
+            plugins: None,
         });
         let (tools, _) = build_specs(
             &tools_config,
