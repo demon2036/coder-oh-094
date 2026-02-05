@@ -40,6 +40,23 @@
 
 > 这些不属于 OhLike 业务逻辑，但它们是让插件能工作、可升级的“最小侵入 host 层”。
 
+### Patch 面（改了哪些地方）
+core / tui 的主要改动点（用于你未来升版本时快速 grep / rebase）：
+- core（插件与配置）
+  - `codex-rs/core/src/plugins/mod.rs`：插件 registry + `plugin.toml` loader
+  - `codex-rs/core/src/config/mod.rs`：新增 config 字段 + spawn 时应用 role policy
+  - `codex-rs/core/src/config/edit.rs`：支持持久化 `[agent_spawn.allow]`
+- core（多 agent 行为）
+  - `codex-rs/core/src/thread_manager.rs`：spawn thread 时注入 plugin role prompt/policy
+  - `codex-rs/core/src/tools/spec.rs`：`spawn_agent` tool schema（role/category）
+  - `codex-rs/core/src/tools/handlers/collab.rs`：spawn_agent 解析 + 权限校验 + 变体补全
+- tui（交互）
+  - `codex-rs/tui/src/app.rs`：切换 role 时提示 model/effort
+  - `codex-rs/tui/src/slash_command.rs` / `codex-rs/tui/src/chatwidget.rs`：`/agent-config` 入口
+  - `codex-rs/tui/src/bottom_pane/agent_spawn_config_view.rs`：agent spawn 权限配置 UI
+- cli（命令）
+  - `codex-rs/cli/src/bin/coder.rs` + `codex-rs/cli/Cargo.toml`：新增 `coder` binary
+
 ### 1) 插件注册表与 manifest loader
 - 代码：`codex-rs/core/src/plugins/mod.rs`
 - 功能：从 `$CODEX_HOME/plugins/<id>/plugin.toml` 或 `<repo-root>/plugins/<id>/plugin.toml` 加载插件并合并 registry。
@@ -104,4 +121,3 @@ agent_role = "atlas-normal"
 ## TODO（你后续想增强时的入口）
 - heavy prompt 现在与 normal 一样（仅 reasoning_effort 不同），后面可把 `roles/*/heavy.md` 改成更“重”的验证/测试/复盘指令。
 - categories 目前没有分 `fast/normal/heavy` 三套；如果要“category 也三档”，可以在 `spawn_agent` 的 category append 处按 caller variant 选择不同 append 文件。
-
