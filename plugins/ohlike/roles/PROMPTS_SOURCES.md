@@ -21,3 +21,4 @@ Notes:
 - roles/librarian/{fast,normal,heavy}.md (src/agents/librarian.ts:createLibrarianAgent)
 - roles/explore/{fast,normal,heavy}.md (src/agents/explore.ts:createExploreAgent)
 - roles/multimodal-looker/{fast,normal,heavy}.md (src/agents/multimodal-looker.ts:createMultimodalLookerAgent)
+- roles/shepherd/{fast,normal,heavy}.md (local plugin role: pass@k race orchestration, delegates only to atlas)

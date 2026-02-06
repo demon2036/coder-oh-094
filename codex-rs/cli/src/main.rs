@@ -533,6 +533,11 @@ fn stage_str(stage: codex_core::features::Stage) -> &'static str {
     }
 }
 
+fn should_force_official_codex_profile() -> bool {
+    std::env::var_os("CODEX_LAUNCHED_FROM_CODER").is_none()
+        && std::env::var_os("CODEX_ALLOW_CUSTOM_PLUGINS").is_none()
+}
+
 fn main() -> anyhow::Result<()> {
     arg0_dispatch_or_else(|codex_linux_sandbox_exe| async move {
         cli_main(codex_linux_sandbox_exe).await?;
@@ -551,6 +556,14 @@ async fn cli_main(codex_linux_sandbox_exe: Option<PathBuf>) -> anyhow::Result<()
     // Fold --enable/--disable into config overrides so they flow to all subcommands.
     let toggle_overrides = feature_toggles.to_overrides()?;
     root_config_overrides.raw_overrides.extend(toggle_overrides);
+
+    // Keep the `codex` command aligned with official defaults unless explicitly
+    // launched from `coder` (or manually overridden by env var).
+    if should_force_official_codex_profile() {
+        root_config_overrides
+            .raw_overrides
+            .push("plugins.enabled=[]".to_string());
+    }
 
     match subcommand {
         None => {

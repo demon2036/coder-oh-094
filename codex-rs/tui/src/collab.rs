@@ -13,7 +13,6 @@ use ratatui::text::Line;
 use ratatui::text::Span;
 use std::collections::HashMap;
 
-const COLLAB_PROMPT_PREVIEW_GRAPHEMES: usize = 160;
 const COLLAB_AGENT_ERROR_PREVIEW_GRAPHEMES: usize = 160;
 const COLLAB_AGENT_RESPONSE_PREVIEW_GRAPHEMES: usize = 240;
 
@@ -22,6 +21,7 @@ pub(crate) fn spawn_end(ev: CollabAgentSpawnEndEvent) -> PlainHistoryCell {
         call_id,
         sender_thread_id: _,
         new_thread_id,
+        agent_role,
         prompt,
         status,
     } = ev;
@@ -31,11 +31,15 @@ pub(crate) fn spawn_end(ev: CollabAgentSpawnEndEvent) -> PlainHistoryCell {
     let mut details = vec![
         detail_line("call", call_id),
         detail_line("agent", new_agent),
+        detail_line(
+            "role",
+            agent_role
+                .map(Span::from)
+                .unwrap_or_else(|| Span::from("unknown").dim()),
+        ),
         status_line(&status),
     ];
-    if let Some(line) = prompt_line(&prompt) {
-        details.push(line);
-    }
+    details.extend(prompt_lines(&prompt));
     collab_event("Agent spawned", details)
 }
 
@@ -52,9 +56,7 @@ pub(crate) fn interaction_end(ev: CollabAgentInteractionEndEvent) -> PlainHistor
         detail_line("receiver", receiver_thread_id.to_string()),
         status_line(&status),
     ];
-    if let Some(line) = prompt_line(&prompt) {
-        details.push(line);
-    }
+    details.extend(prompt_lines(&prompt));
     collab_event("Input sent", details)
 }
 
@@ -126,16 +128,21 @@ fn status_span(status: &AgentStatus) -> Span<'static> {
     }
 }
 
-fn prompt_line(prompt: &str) -> Option<Line<'static>> {
+fn prompt_lines(prompt: &str) -> Vec<Line<'static>> {
     let trimmed = prompt.trim();
     if trimmed.is_empty() {
-        None
-    } else {
-        Some(detail_line(
-            "prompt",
-            Span::from(truncate_text(trimmed, COLLAB_PROMPT_PREVIEW_GRAPHEMES)).dim(),
-        ))
+        return Vec::new();
     }
+
+    let mut lines = Vec::new();
+    for (index, line) in trimmed.lines().enumerate() {
+        if index == 0 {
+            lines.push(detail_line("prompt", Span::from(line.to_string()).dim()));
+        } else {
+            lines.push(detail_line("", Span::from(line.to_string()).dim()));
+        }
+    }
+    lines
 }
 
 fn format_thread_ids(ids: &[ThreadId]) -> Span<'static> {
@@ -262,4 +269,48 @@ fn detail_line_spans(label: &str, mut value: Vec<Span<'static>>) -> Line<'static
     spans.push(Span::from(format!("{label}: ")).dim());
     spans.append(&mut value);
     spans.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spawn_end;
+    use crate::history_cell::HistoryCell;
+    use codex_core::protocol::AgentStatus;
+    use codex_core::protocol::CollabAgentSpawnEndEvent;
+    use codex_protocol::ThreadId;
+
+    #[test]
+    fn spawn_end_shows_role_and_full_multiline_prompt() {
+        let event = CollabAgentSpawnEndEvent {
+            call_id: "call-1".to_string(),
+            sender_thread_id: ThreadId::new(),
+            new_thread_id: Some(ThreadId::new()),
+            agent_role: Some("atlas-fast".to_string()),
+            prompt:
+                "RUN_ID: RUN-1\nCANDIDATE_ID: C1\nCANONICAL_TASK_PROMPT:\nline-1\nline-2\nline-3"
+                    .to_string(),
+            status: AgentStatus::PendingInit,
+        };
+
+        let cell = spawn_end(event);
+        let rendered = cell
+            .display_lines(200)
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>();
+
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("role: atlas-fast"))
+        );
+        assert!(rendered.iter().any(|line| line.contains("RUN_ID: RUN-1")));
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("CANDIDATE_ID: C1"))
+        );
+        assert!(rendered.iter().any(|line| line.contains("line-3")));
+        assert!(!rendered.iter().any(|line| line.contains("...")));
+    }
 }

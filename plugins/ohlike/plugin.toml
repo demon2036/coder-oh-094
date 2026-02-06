@@ -4,6 +4,9 @@ default_agent_role = "atlas-normal"
 
 [ui]
 tab_picker_roles = [
+  "shepherd-fast",
+  "shepherd-normal",
+  "shepherd-heavy",
   "atlas-fast",
   "atlas-normal",
   "atlas-heavy",
@@ -36,6 +39,9 @@ tab_picker_roles = [
   "multimodal-looker-heavy",
 ]
 agent_config_callers = [
+  "shepherd-fast",
+  "shepherd-normal",
+  "shepherd-heavy",
   "atlas-fast",
   "atlas-normal",
   "atlas-heavy",
@@ -47,6 +53,9 @@ agent_config_callers = [
   "sisyphus-junior-heavy",
 ]
 agent_config_targets = [
+  "atlas-fast",
+  "atlas-normal",
+  "atlas-heavy",
   "sisyphus-junior-fast",
   "sisyphus-junior-normal",
   "sisyphus-junior-heavy",
@@ -71,6 +80,10 @@ agent_config_targets = [
 ]
 
 [spawn_defaults.allow]
+shepherd-fast = ["atlas-fast"]
+shepherd-normal = ["atlas-normal"]
+shepherd-heavy = ["atlas-heavy"]
+
 atlas-fast = [
   "sisyphus-junior-fast",
   "metis-fast",
@@ -130,27 +143,57 @@ sisyphus-junior-normal = ["explore-normal", "librarian-normal", "multimodal-look
 sisyphus-junior-heavy = ["explore-heavy", "librarian-heavy", "multimodal-looker-heavy"]
 
 [roles.atlas-fast]
-kind = "primary"
+kind = "spawnable"
 label = "atlas (fast)"
 description = "Master orchestrator. Delegates tasks, verifies results, does not implement code directly."
 prompt_file = "roles/atlas/fast.md"
-model = "gpt-5.2-codex"
-reasoning_effort = "low"
+model = "gpt-5.3-codex"
+reasoning_effort = "xhigh"
+read_only = true
+allows_collab_tools = true
+
+[roles.shepherd-fast]
+kind = "primary"
+label = "shepherd (fast)"
+description = "Pass@k race orchestrator. Delegates only to atlas and performs acceptance."
+prompt_file = "roles/shepherd/fast.md"
+model = "gpt-5.3-codex"
+reasoning_effort = "xhigh"
+read_only = true
+allows_collab_tools = true
+
+[roles.shepherd-normal]
+kind = "primary"
+label = "shepherd (normal)"
+description = "Pass@k race orchestrator. Delegates only to atlas and performs acceptance."
+prompt_file = "roles/shepherd/normal.md"
+model = "gpt-5.2"
+reasoning_effort = "xhigh"
+read_only = true
+allows_collab_tools = true
+
+[roles.shepherd-heavy]
+kind = "primary"
+label = "shepherd (heavy)"
+description = "Pass@k race orchestrator. Delegates only to atlas and performs acceptance."
+prompt_file = "roles/shepherd/heavy.md"
+model = "gpt-5.2"
+reasoning_effort = "xhigh"
 read_only = true
 allows_collab_tools = true
 
 [roles.atlas-normal]
-kind = "primary"
+kind = "spawnable"
 label = "atlas (normal)"
 description = "Master orchestrator. Delegates tasks, verifies results, does not implement code directly."
 prompt_file = "roles/atlas/normal.md"
 model = "gpt-5.2"
-reasoning_effort = "high"
+reasoning_effort = "xhigh"
 read_only = true
 allows_collab_tools = true
 
 [roles.atlas-heavy]
-kind = "primary"
+kind = "spawnable"
 label = "atlas (heavy)"
 description = "Master orchestrator. Delegates tasks, verifies results, does not implement code directly."
 prompt_file = "roles/atlas/heavy.md"
@@ -164,8 +207,8 @@ kind = "primary"
 label = "sisyphus (fast)"
 description = "Oh-My-style orchestration agent (delegates; verifies; can implement when needed)."
 prompt_file = "roles/sisyphus/fast.md"
-model = "gpt-5.2-codex"
-reasoning_effort = "low"
+model = "gpt-5.3-codex"
+reasoning_effort = "xhigh"
 read_only = false
 allows_collab_tools = true
 
@@ -175,7 +218,7 @@ label = "sisyphus (normal)"
 description = "Oh-My-style orchestration agent (delegates; verifies; can implement when needed)."
 prompt_file = "roles/sisyphus/normal.md"
 model = "gpt-5.2"
-reasoning_effort = "high"
+reasoning_effort = "xhigh"
 read_only = false
 allows_collab_tools = true
 
@@ -194,8 +237,8 @@ kind = "primary"
 label = "prometheus (fast)"
 description = "Plan-only agent. Produces an executable markdown plan; no code changes."
 prompt_file = "roles/prometheus/fast.md"
-model = "gpt-5.2-codex"
-reasoning_effort = "low"
+model = "gpt-5.3-codex"
+reasoning_effort = "xhigh"
 read_only = true
 allows_collab_tools = false
 
@@ -205,7 +248,7 @@ label = "prometheus (normal)"
 description = "Plan-only agent. Produces an executable markdown plan; no code changes."
 prompt_file = "roles/prometheus/normal.md"
 model = "gpt-5.2"
-reasoning_effort = "high"
+reasoning_effort = "xhigh"
 read_only = true
 allows_collab_tools = false
 
@@ -224,7 +267,7 @@ kind = "spawnable"
 label = "sisyphus-junior (fast)"
 description = "Focused executor (writes code; runs commands; research-only delegation)."
 prompt_file = "roles/sisyphus-junior/fast.md"
-model = "gpt-5.2-codex"
+model = "gpt-5.3-codex"
 reasoning_effort = "xhigh"
 read_only = false
 allows_collab_tools = true
@@ -254,7 +297,7 @@ kind = "spawnable"
 label = "metis (fast)"
 description = "Pre-planning gap finder. Identifies risks, missing info, and planning guardrails (read-only)."
 prompt_file = "roles/metis/fast.md"
-model = "gpt-5.2-codex"
+model = "gpt-5.3-codex"
 reasoning_effort = "xhigh"
 read_only = true
 allows_collab_tools = false
@@ -284,7 +327,7 @@ kind = "spawnable"
 label = "momus (fast)"
 description = "Practical plan reviewer. Finds only blocking issues; read-only."
 prompt_file = "roles/momus/fast.md"
-model = "gpt-5.2-codex"
+model = "gpt-5.3-codex"
 reasoning_effort = "xhigh"
 read_only = true
 allows_collab_tools = false
@@ -314,7 +357,7 @@ kind = "spawnable"
 label = "oracle (fast)"
 description = "Read-only consultation agent for hard debugging and architecture."
 prompt_file = "roles/oracle/fast.md"
-model = "gpt-5.2-codex"
+model = "gpt-5.3-codex"
 reasoning_effort = "xhigh"
 read_only = true
 allows_collab_tools = false
@@ -344,7 +387,7 @@ kind = "spawnable"
 label = "librarian (fast)"
 description = "External docs/OSS research agent (evidence-first; read-only)."
 prompt_file = "roles/librarian/fast.md"
-model = "gpt-5.2-codex"
+model = "gpt-5.3-codex"
 reasoning_effort = "xhigh"
 read_only = true
 allows_collab_tools = false
@@ -374,7 +417,7 @@ kind = "spawnable"
 label = "explore (fast)"
 description = "Read-only codebase search agent (find files/patterns fast)."
 prompt_file = "roles/explore/fast.md"
-model = "gpt-5.2-codex"
+model = "gpt-5.3-codex"
 reasoning_effort = "xhigh"
 read_only = true
 allows_collab_tools = false
@@ -404,7 +447,7 @@ kind = "spawnable"
 label = "multimodal-looker (fast)"
 description = "Read-only media interpretation agent for PDFs/images/diagrams."
 prompt_file = "roles/multimodal-looker/fast.md"
-model = "gpt-5.2-codex"
+model = "gpt-5.3-codex"
 reasoning_effort = "xhigh"
 read_only = true
 allows_collab_tools = false

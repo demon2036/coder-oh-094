@@ -202,6 +202,7 @@ mod spawn {
                 CollabAgentSpawnBeginEvent {
                     call_id: call_id.clone(),
                     sender_thread_id: session.conversation_id,
+                    agent_role: Some(target_def.id.clone()),
                     prompt: prompt.clone(),
                 }
                 .into(),
@@ -260,6 +261,7 @@ mod spawn {
                     call_id,
                     sender_thread_id: session.conversation_id,
                     new_thread_id,
+                    agent_role: Some(target_def.id.clone()),
                     prompt,
                     status,
                 }
@@ -288,6 +290,7 @@ mod spawn {
         agent_role: AgentRole,
         prompt: String,
     ) -> Result<ToolOutput, FunctionCallError> {
+        let requested_agent_role = builtin_agent_role_id(agent_role).to_string();
         let session_source = turn.session_source.clone();
         let child_depth = next_thread_spawn_depth(&session_source);
         if exceeds_thread_spawn_depth_limit(child_depth) {
@@ -301,6 +304,7 @@ mod spawn {
                 CollabAgentSpawnBeginEvent {
                     call_id: call_id.clone(),
                     sender_thread_id: session.conversation_id,
+                    agent_role: Some(requested_agent_role.clone()),
                     prompt: prompt.clone(),
                 }
                 .into(),
@@ -342,6 +346,7 @@ mod spawn {
                     call_id,
                     sender_thread_id: session.conversation_id,
                     new_thread_id,
+                    agent_role: Some(requested_agent_role),
                     prompt,
                     status,
                 }
@@ -369,6 +374,15 @@ mod spawn {
             "normal" => Some(RoleVariant::Normal),
             "heavy" => Some(RoleVariant::Heavy),
             _ => None,
+        }
+    }
+
+    fn builtin_agent_role_id(agent_role: AgentRole) -> &'static str {
+        match agent_role {
+            AgentRole::Default => "default",
+            AgentRole::Orchestrator => "orchestrator",
+            AgentRole::Worker => "worker",
+            AgentRole::Explorer => "explorer",
         }
     }
 
